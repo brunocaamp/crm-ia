@@ -1,0 +1,16 @@
+node_modules
+.next
+dist
+build
+coverage
+.venv
+__pycache__
+pnpm-lock.yaml
+*.min.js
+
+# Hand-authored docs / harness config, not generated code
+.claude/
+CLAUDE.md
+
+# shadcn-generated component, kept as the CLI produces it
+apps/web/src/components/ui/

@@ -1,0 +1,17 @@
+{
+  "name": "crm-ia",
+  "private": true,
+  "packageManager": "pnpm@9.15.0",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "lint": "pnpm -r --if-present run lint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "pnpm -r --if-present run test"
+  },
+  "devDependencies": {
+    "prettier": "^3.3.3"
+  }
+}

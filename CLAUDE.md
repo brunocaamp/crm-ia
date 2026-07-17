@@ -53,12 +53,12 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 - Uma tarefa por vez (ver `.claude/tasks/` ou o backlog entregue). Não amplie o escopo da tarefa sem avisar.
 
 ## Comandos
-> Preenchidos após o scaffolding (Fase 0, Tarefa 1) e `/init`. Placeholders até lá.
-- Instalar deps: `pnpm install` (TS) · `uv sync` ou `pip install -r requirements.txt` (Python)
-- Rodar tudo (dev): `docker compose up`
-- Testes: `pnpm test` (TS) · `pytest` (Python)
-- Lint/format: `pnpm lint && pnpm format` · `ruff check && ruff format`
-- Migrations: `pnpm db:migrate`
+- Instalar deps: `pnpm install` na raiz (TS, todos os workspaces) · `cd services/ai && uv sync` (Python)
+- Rodar infra (dev): `docker compose up` na raiz (Postgres 16 com pgvector+TimescaleDB + Redis)
+- Rodar apps: `pnpm --filter @crm-ia/web dev` · `pnpm --filter @crm-ia/api start:dev` · `cd services/ai && uv run uvicorn ai.main:app --reload`
+- Testes: `pnpm test` na raiz, roda todos os workspaces TS · `cd services/ai && uv run pytest` (Python)
+- Lint/format: `pnpm lint` · `pnpm format` (Prettier) · `cd services/ai && uv run ruff check . && uv run ruff format .`
+- Migrations: ainda não definidas (sem ORM escolhido). Preencher quando a tarefa de schema/RLS do Postgres for feita.
 
 ## Estrutura pretendida (monorepo)
 ```
