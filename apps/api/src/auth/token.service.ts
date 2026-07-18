@@ -2,11 +2,13 @@ import { createHash, randomBytes } from 'node:crypto';
 import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import type Redis from 'ioredis';
+import type { Role } from '../authz/role';
 import { REDIS_CLIENT } from '../redis/redis.module';
 
 export interface AccessTokenPayload {
   sub: string;
   tenantId: string;
+  role: Role;
 }
 
 interface RefreshTokenRecord {

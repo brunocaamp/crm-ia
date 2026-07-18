@@ -89,7 +89,7 @@ describe('RLS tenant isolation', () => {
       `INSERT INTO memberships (tenant_id, user_id, role_id)
        SELECT t.tenant_id, t.user_id, r.id
        FROM (VALUES ($1::uuid, $2::uuid), ($3::uuid, $4::uuid)) AS t(tenant_id, user_id)
-       CROSS JOIN (SELECT id FROM roles WHERE slug = 'member') r`,
+       CROSS JOIN (SELECT id FROM roles WHERE slug = 'user') r`,
       [tenantA, userA, tenantB, userB],
     );
 
@@ -209,10 +209,10 @@ describe('RLS tenant isolation', () => {
     );
   });
 
-  it('memberships insert is restricted to the member role (defense in depth, F0-T3)', async () => {
+  it('memberships insert is restricted to the user role (defense in depth)', async () => {
     // memberships tem GRANT INSERT (usado pelo signup), mas a policy trava
-    // role_id no papel 'member' — nem um bug no service conseguiria
-    // self-promover a admin/manager via essa via.
+    // role_id no papel 'user' — nem um bug no service conseguiria
+    // self-promover a operator/manager/admin via essa via.
     await expectRejection(
       service.withTenant(tenantA, (tx) =>
         tx

@@ -15,6 +15,13 @@
       "when": 1784339066722,
       "tag": "0001_auth_password_and_membership_insert",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1784342584253,
+      "tag": "0002_rbac_roles_catalog",
+      "breakpoints": true
     }
   ]
 }

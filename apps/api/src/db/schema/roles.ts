@@ -1,8 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { pgPolicy, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
 
-// Catalogo global de papeis (admin/manager/member), populado por seed na
-// migration. Leitura livre para qualquer tenant; escrita somente via
+// Catalogo global de papeis: admin > manager > operator > user (hierarquia
+// mora no codigo, em authz/role.ts — aqui e so o catalogo). Populado por seed
+// na migration. Leitura livre para qualquer tenant; escrita somente via
 // migrations (owner) — sem politica de escrita para app_user.
 export const roles = pgTable(
   'roles',

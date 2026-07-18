@@ -4,7 +4,8 @@ import {
   Injectable,
   UnauthorizedException,
 } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
+import { isRole, Role } from '../authz/role';
 import { memberships, roles, users } from '../db/schema';
 import { TenantDbService } from '../db/tenant-db.service';
 import type { LoginDto } from './dto/login.dto';
@@ -75,10 +76,12 @@ export class AuthService {
         throw error;
       }
 
+      // Self-signup sempre entra como 'user' (papel mais baixo) — a policy
+      // memberships_insert_self_service so aceita esse role_id de qualquer forma.
       const [memberRole] = await tx
         .select({ id: roles.id })
         .from(roles)
-        .where(eq(roles.slug, 'member'));
+        .where(eq(roles.slug, Role.USER));
       await tx.insert(memberships).values({
         tenantId: dto.tenantId,
         userId,
@@ -86,7 +89,7 @@ export class AuthService {
       });
     });
 
-    return this.issueSession(userId, dto.tenantId);
+    return this.issueSession(userId, dto.tenantId, Role.USER);
   }
 
   async login(dto: LoginDto): Promise<SessionTokens> {
@@ -114,14 +117,18 @@ export class AuthService {
     }
 
     await this.rateLimitService.reset(rateLimitKey);
-    return this.issueSession(user.id, dto.tenantId);
+    const role = await this.resolveRole(dto.tenantId, user.id);
+    return this.issueSession(user.id, dto.tenantId, role);
   }
 
   async refresh(dto: RefreshDto): Promise<SessionTokens> {
     const { userId, tenantId } = await this.tokenService.consumeRefreshToken(
       dto.refreshToken,
     );
-    return this.issueSession(userId, tenantId);
+    // Papel re-resolvido do banco a cada refresh: uma mudanca de papel se
+    // propaga no maximo em um ciclo de refresh (TTL do access token).
+    const role = await this.resolveRole(tenantId, userId);
+    return this.issueSession(userId, tenantId, role);
   }
 
   async logout(dto: LogoutDto): Promise<void> {
@@ -135,12 +142,35 @@ export class AuthService {
     return this.dummyHash;
   }
 
+  // Papel do usuario no tenant, lido do banco (fonte de verdade). Roda sob
+  // withTenant (RLS): so ve a membership do proprio tenant.
+  private async resolveRole(tenantId: string, userId: string): Promise<Role> {
+    const slug = await this.tenantDb.withTenant(tenantId, async (tx) => {
+      const [row] = await tx
+        .select({ slug: roles.slug })
+        .from(memberships)
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .where(
+          and(
+            eq(memberships.tenantId, tenantId),
+            eq(memberships.userId, userId),
+          ),
+        );
+      return row?.slug;
+    });
+    if (!isRole(slug)) {
+      throw new UnauthorizedException('Usuario sem papel valido neste tenant');
+    }
+    return slug;
+  }
+
   private async issueSession(
     userId: string,
     tenantId: string,
+    role: Role,
   ): Promise<SessionTokens> {
     const [accessToken, refreshToken] = await Promise.all([
-      this.tokenService.signAccessToken({ sub: userId, tenantId }),
+      this.tokenService.signAccessToken({ sub: userId, tenantId, role }),
       this.tokenService.issueRefreshToken(userId, tenantId),
     ]);
     return { accessToken, refreshToken };

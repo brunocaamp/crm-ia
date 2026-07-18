@@ -19,6 +19,8 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     });
   }
 
+  // O retorno vira req.user. Payload ja validado/assinado — inclui o papel,
+  // consumido pelo RolesGuard e pelo TenantContextInterceptor.
   validate(payload: AccessTokenPayload): AccessTokenPayload {
     return payload;
   }

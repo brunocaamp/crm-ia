@@ -25,6 +25,11 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 - O `tenant_id` viaja no envelope de todo evento de fila e no escopo de todo token MCP.
 - Busca vetorial/memória é isolada por `tenant_id` (e por projeto).
 - Para toda feature que lê dados, escreva um **teste de isolamento** provando que o tenant A não acessa dados do tenant B.
+- **Contexto de tenant (F0-T4):** o `tenantId` vem do access token, é publicado no `AsyncLocalStorage` (`TenantContextService`) por request pelo `TenantContextInterceptor`, e todo acesso a dados passa por `TenantDbService.withTenant(...)`. Serviço de negócio lê `tenantContext.getTenantId()` (lança se ausente) — nunca receba `tenantId` de query/body. Toda saída externa (evento, chamada ao serviço de IA) carimba o tenant via `OutboundContextService`.
+
+## RBAC (F0-T4)
+- Papéis hierárquicos: `admin` > `manager` > `operator` > `user` (rank em `authz/role.ts`). O papel viaja no access token (re-resolvido do banco no refresh; fonte de verdade é `memberships`).
+- **Auth é global por padrão** (`JwtAuthGuard` via `APP_GUARD`): endpoint sem `@Public()` exige token. Restrinja papel com `@Roles(Role.X)` (piso hierárquico). Self-signup entra sempre como `user`; promover papel é fluxo privilegiado futuro (a policy RLS de `memberships` trava self-signup em `user`).
 
 ## Segurança (não negociável)
 - **Nunca** faça commit de segredos, `.env`, chaves ou tokens. Use variáveis de ambiente e o gerenciador de segredos.

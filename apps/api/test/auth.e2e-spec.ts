@@ -108,7 +108,7 @@ describe('Auth (e2e)', () => {
       [email, tenantA],
     );
     expect(membership.rows).toHaveLength(1);
-    expect(membership.rows[0].slug).toBe('member');
+    expect(membership.rows[0].slug).toBe('user');
   });
 
   it('signup with a duplicate email returns 409', async () => {

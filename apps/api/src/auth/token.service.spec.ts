@@ -1,5 +1,6 @@
 import { JwtService } from '@nestjs/jwt';
 import type Redis from 'ioredis';
+import { Role } from '../authz/role';
 import { TokenService } from './token.service';
 
 // Fake minimo do subconjunto da API do ioredis usado pelo TokenService —
@@ -48,16 +49,19 @@ describe('TokenService', () => {
       const token = await service.signAccessToken({
         sub: 'user-1',
         tenantId: 'tenant-1',
+        role: Role.OPERATOR,
       });
       const payload = await service.verifyAccessToken(token);
       expect(payload.sub).toBe('user-1');
       expect(payload.tenantId).toBe('tenant-1');
+      expect(payload.role).toBe(Role.OPERATOR);
     });
 
     it('rejects a tampered token', async () => {
       const token = await service.signAccessToken({
         sub: 'user-1',
         tenantId: 'tenant-1',
+        role: Role.USER,
       });
       const tampered = token.slice(0, -1) + (token.at(-1) === 'a' ? 'b' : 'a');
       await expect(service.verifyAccessToken(tampered)).rejects.toThrow(
@@ -70,6 +74,7 @@ describe('TokenService', () => {
       const token = await service.signAccessToken({
         sub: 'user-1',
         tenantId: 'tenant-1',
+        role: Role.USER,
       });
       await new Promise((resolve) => setTimeout(resolve, 1100));
       await expect(service.verifyAccessToken(token)).rejects.toThrow(
