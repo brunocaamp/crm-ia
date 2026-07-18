@@ -1,18 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { Injectable } from '@nestjs/common';
+import type { EventEnvelope } from '@crm-ia/shared';
 import { TenantContextService } from './tenant-context.service';
 
-// Envelope de evento de fila. tenant_id e OBRIGATORIO (regra do CLAUDE.md: o
-// tenant_id viaja no envelope de todo evento). Quando o barramento (Redis
-// Streams) e o cliente do servico de IA forem implementados, este contrato
-// migra para packages/shared para ser compartilhado com services/ai.
-export interface EventEnvelope<T> {
-  id: string;
-  type: string;
-  tenantId: string;
-  occurredAt: string;
-  payload: T;
-}
+export type { EventEnvelope };
 
 // Contexto que acompanha toda chamada ao servico de IA (regra do CLAUDE.md:
 // tenant_id no escopo de toda chamada externa).
@@ -30,7 +21,7 @@ export class OutboundContextService {
 
   buildEventEnvelope<T>(type: string, payload: T): EventEnvelope<T> {
     return {
-      id: randomUUID(),
+      eventId: randomUUID(),
       type,
       tenantId: this.tenantContext.getTenantId(),
       occurredAt: new Date().toISOString(),

@@ -71,7 +71,7 @@ describe('OutboundContextService', () => {
       expect(envelope.tenantId).toBe('tenant-1');
       expect(envelope.type).toBe('project.created');
       expect(envelope.payload).toEqual({ name: 'x' });
-      expect(envelope.id).toEqual(expect.any(String));
+      expect(envelope.eventId).toEqual(expect.any(String));
     });
   });
 

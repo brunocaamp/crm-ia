@@ -1,10 +1,14 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq } from 'drizzle-orm';
+import { EVENT_BUS, type EventPublisher } from '../bus/event-bus.interface';
 import { TenantContextService } from '../context/tenant-context.service';
+import { OutboundContextService } from '../context/outbound-context.service';
 import { projects } from '../db/schema';
 import { TenantDbService } from '../db/tenant-db.service';
 import type { CreateProjectDto } from './dto/create-project.dto';
 import type { UpdateProjectDto } from './dto/update-project.dto';
+
+const PROJECT_CREATED_TOPIC = 'project.created';
 
 // Recurso de negocio de demonstracao. Todo acesso passa por withTenant com o
 // tenantId lido do contexto ambiente (getTenantId lanca se ausente) — nenhuma
@@ -14,6 +18,8 @@ export class ProjectsService {
   constructor(
     private readonly tenantDb: TenantDbService,
     private readonly tenantContext: TenantContextService,
+    private readonly outboundContext: OutboundContextService,
+    @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
   ) {}
 
   private get tenantId(): string {
@@ -29,13 +35,29 @@ export class ProjectsService {
 
   async create(dto: CreateProjectDto) {
     const tenantId = this.tenantId;
-    return this.tenantDb.withTenant(tenantId, async (tx) => {
-      const [created] = await tx
+    const created = await this.tenantDb.withTenant(tenantId, async (tx) => {
+      const [row] = await tx
         .insert(projects)
         .values({ tenantId, name: dto.name, description: dto.description })
         .returning();
-      return created;
+      return row;
     });
+
+    // Publicado APOS a transacao commitar (nao dentro do withTenant) — nao
+    // faz sentido anunciar um evento de uma linha que pode nao ter persistido.
+    // Trade-off conhecido: se o publish falhar aqui, a linha ja existe no
+    // Postgres mas o evento nao sai (nao ha outbox transacional nesta tarefa;
+    // fica para quando um consumidor real tornar essa garantia necessaria).
+    const envelope = this.outboundContext.buildEventEnvelope(
+      PROJECT_CREATED_TOPIC,
+      {
+        projectId: created.id,
+        name: created.name,
+      },
+    );
+    await this.eventBus.publish(PROJECT_CREATED_TOPIC, envelope);
+
+    return created;
   }
 
   async update(id: string, dto: UpdateProjectDto) {

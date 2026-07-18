@@ -18,6 +18,7 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 1. **Event-driven:** trabalho pesado ou lento NUNCA é síncrono no request. Publique um evento na fila e processe em worker.
 2. **Serviço de IA é stateless:** todo estado (histórico, projeto, modelo, memória) é reconstruído do Postgres/vetorial a cada request. Sem estado em memória do processo.
 3. **Contrato entre serviços é versionado** (OpenAPI/protobuf). Não acople o frontend direto ao serviço de IA — passe pelo BFF do NestJS.
+4. **Event bus (F0-T5):** fila é Redis Streams via `EventPublisher`/`EventConsumer` (`apps/api/src/bus`, interface transport-agnostic — trocar por Kafka/NATS é só trocar o binding em `bus.module.ts`). `topic` → stream `events:{topic}`. Idempotência por `eventId` (não por entrada do stream); handler só é considerado concluído (ACK + marca de dedup) depois de rodar com sucesso — falha não perde a mensagem (`XAUTOCLAIM` redelivery). `EventEnvelope` mora em `packages/shared` (rodar `pnpm --filter @crm-ia/shared build` depois de editar esse pacote — outros workspaces consomem o `dist/`, não o `src/`).
 
 ## Multi-tenant (crítico — vale para TODO código)
 - Toda tabela de negócio tem `tenant_id NOT NULL`. Toda query filtra por tenant.

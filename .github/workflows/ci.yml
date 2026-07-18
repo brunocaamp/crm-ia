@@ -21,6 +21,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build shared packages
+        run: pnpm --filter @crm-ia/shared build
+
       - name: Lint
         run: pnpm lint
 
@@ -33,7 +36,7 @@ jobs:
       - name: Run migrations
         run: pnpm --filter @crm-ia/api db:migrate
 
-      - name: Integration tests (RLS isolation + auth) (e2e)
+      - name: Integration tests (RLS isolation + auth + RBAC + event bus) (e2e)
         run: pnpm --filter @crm-ia/api test:e2e
 
   python:
