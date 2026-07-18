@@ -27,6 +27,15 @@ jobs:
       - name: Test
         run: pnpm test
 
+      - name: Start Postgres (pgvector + TimescaleDB)
+        run: docker compose up -d --build --wait postgres
+
+      - name: Run migrations
+        run: pnpm --filter @crm-ia/api db:migrate
+
+      - name: RLS isolation tests (e2e)
+        run: pnpm --filter @crm-ia/api test:e2e
+
   python:
     runs-on: ubuntu-latest
     defaults:

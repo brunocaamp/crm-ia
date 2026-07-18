@@ -58,7 +58,8 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 - Rodar apps: `pnpm --filter @crm-ia/web dev` · `pnpm --filter @crm-ia/api start:dev` · `cd services/ai && uv run uvicorn ai.main:app --reload`
 - Testes: `pnpm test` na raiz, roda todos os workspaces TS · `cd services/ai && uv run pytest` (Python)
 - Lint/format: `pnpm lint` · `pnpm format` (Prettier) · `cd services/ai && uv run ruff check . && uv run ruff format .`
-- Migrations: ainda não definidas (sem ORM escolhido). Preencher quando a tarefa de schema/RLS do Postgres for feita.
+- Migrations (Drizzle, em `apps/api`): `pnpm --filter @crm-ia/api db:generate` (gera SQL do schema) · `db:migrate` (aplica) · `db:migrate:down` (reverte a última; exige down SQL manual em `drizzle/down/`)
+- **Regra de migration:** toda tabela de negócio nova segue o padrão de `projects` (tenant_id NOT NULL + FK + RLS FOR ALL com USING e WITH CHECK) e precisa de `GRANT` explícito ao `app_user` na migration. O app conecta como `app_user` (sujeito a RLS); a URL de owner (`MIGRATION_DATABASE_URL`) é só para migrations.
 
 ## Estrutura pretendida (monorepo)
 ```

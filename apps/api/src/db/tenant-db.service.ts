@@ -1,0 +1,53 @@
+import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { sql } from 'drizzle-orm';
+import { drizzle, NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { Pool } from 'pg';
+import * as schema from './schema';
+
+// Transacao com contexto de tenant setado — o unico tipo que os repositorios
+// devem aceitar. Fora de withTenant() nao existe acesso a dados.
+export type TenantTx = Parameters<
+  Parameters<NodePgDatabase<typeof schema>['transaction']>[0]
+>[0];
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// Conecta como app_user (sujeito a RLS). NUNCA trocar pela URL do owner:
+// owner/superuser ignoram RLS e todo o isolamento evapora.
+const appDatabaseUrl =
+  process.env.APP_DATABASE_URL ??
+  'postgresql://app_user:app-change-me@localhost:5432/crm_ia';
+
+@Injectable()
+export class TenantDbService implements OnModuleDestroy {
+  private readonly pool: Pool;
+  private readonly db: NodePgDatabase<typeof schema>;
+
+  constructor() {
+    this.pool = new Pool({ connectionString: appDatabaseUrl });
+    this.db = drizzle(this.pool, { schema });
+  }
+
+  // Unico caminho de leitura/escrita. Abre transacao, seta app.current_tenant
+  // com is_local=true (morre no COMMIT/ROLLBACK — nao vaza para a proxima
+  // conexao do pool) e executa fn dentro dela.
+  async withTenant<T>(
+    tenantId: string,
+    fn: (tx: TenantTx) => Promise<T>,
+  ): Promise<T> {
+    if (!UUID_RE.test(tenantId)) {
+      throw new Error(`tenantId invalido (esperado uuid): ${tenantId}`);
+    }
+    return this.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`SELECT set_config('app.current_tenant', ${tenantId}, true)`,
+      );
+      return fn(tx);
+    });
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.pool.end();
+  }
+}
