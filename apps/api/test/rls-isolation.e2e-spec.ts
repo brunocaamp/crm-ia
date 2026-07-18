@@ -78,8 +78,9 @@ describe('RLS tenant isolation', () => {
     [tenantA, tenantB] = [seeded.rows[0].id, seeded.rows[1].id];
 
     const seededUsers = await admin.query<{ id: string }>(
-      `INSERT INTO users (email, name) VALUES
-         ('rls-test-a@example.com', 'User A'), ('rls-test-b@example.com', 'User B')
+      `INSERT INTO users (email, name, password_hash) VALUES
+         ('rls-test-a@example.com', 'User A', 'unused-in-this-test'),
+         ('rls-test-b@example.com', 'User B', 'unused-in-this-test')
        RETURNING id`,
     );
     [userA, userB] = [seededUsers.rows[0].id, seededUsers.rows[1].id];
@@ -197,14 +198,28 @@ describe('RLS tenant isolation', () => {
     expect(directTenants.rows).toHaveLength(0);
   });
 
-  it('app_user cannot write tables without GRANT (memberships)', async () => {
+  it('app_user cannot write tables without GRANT (tenants)', async () => {
+    await expectRejection(
+      service.withTenant(tenantA, (tx) =>
+        tx
+          .insert(tenants)
+          .values({ name: 'Intruso', slug: 'rls-test-intruso' }),
+      ),
+      /permission denied/,
+    );
+  });
+
+  it('memberships insert is restricted to the member role (defense in depth, F0-T3)', async () => {
+    // memberships tem GRANT INSERT (usado pelo signup), mas a policy trava
+    // role_id no papel 'member' — nem um bug no service conseguiria
+    // self-promover a admin/manager via essa via.
     await expectRejection(
       service.withTenant(tenantA, (tx) =>
         tx
           .insert(memberships)
           .values({ tenantId: tenantA, userId: userA, roleId: userA }),
       ),
-      /permission denied/,
+      /row-level security/,
     );
   });
 

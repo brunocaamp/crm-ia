@@ -12,7 +12,8 @@ import { tenants } from './tenants';
 import { users } from './users';
 
 // Vinculo usuario↔tenant↔papel. Convite/remocao de membros mexe em permissao —
-// fluxo privilegiado; app_user so le (default-deny para escrita).
+// fluxo privilegiado; app_user so le, exceto o INSERT de self-service do
+// signup (abaixo), travado no papel 'member'.
 export const memberships = pgTable(
   'memberships',
   {
@@ -39,6 +40,16 @@ export const memberships = pgTable(
       as: 'permissive',
       for: 'select',
       using: sql`tenant_id = ${currentTenantId}`,
+    }),
+    // Defesa em profundidade: sem o "AND role_id = ...member", RLS so
+    // impediria membership cross-tenant — nao impediria um bug/abuso do
+    // service inserindo a propria conta como admin no signup. Promocao a
+    // admin/manager fica reservada a um fluxo de convite/RBAC futuro (F0-T4).
+    pgPolicy('memberships_insert_self_service', {
+      as: 'permissive',
+      for: 'insert',
+      withCheck: sql`tenant_id = ${currentTenantId}
+        AND role_id = (SELECT id FROM roles WHERE slug = 'member')`,
     }),
   ],
 ).enableRLS();
