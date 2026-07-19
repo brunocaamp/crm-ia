@@ -8,8 +8,10 @@ import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './authz/roles.guard';
 import { ContextModule } from './context/context.module';
 import { TenantContextInterceptor } from './context/tenant-context.interceptor';
+import { ConversationsModule } from './conversations/conversations.module';
 import { DbModule } from './db/db.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
+import { FoldersModule } from './folders/folders.module';
 import { HealthModule } from './health/health.module';
 import { LoggerModule } from './logger/logger.module';
 import { ProjectsModule } from './projects/projects.module';
@@ -22,6 +24,8 @@ import { TenantsModule } from './tenants/tenants.module';
     DbModule,
     AuthModule,
     ProjectsModule,
+    FoldersModule,
+    ConversationsModule,
     TenantsModule,
     HealthModule,
     AiClientModule,

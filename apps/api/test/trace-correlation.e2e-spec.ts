@@ -15,7 +15,10 @@ const TEST_PORT = 3055;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
 const TRACE_ID_RE = /^[0-9a-f]{32}$/;
 
-jest.setTimeout(60000);
+// Sobe apps/api real via ts-node (compilacao TS a frio) — o tempo de boot
+// cresce com o numero de arquivos-fonte do projeto. Timeout com folga
+// deliberada (nao ajustar para baixo so porque passou uma vez rapido).
+jest.setTimeout(90000);
 
 interface TraceCorrelationResponse {
   apiTraceId: string | null;
@@ -111,7 +114,7 @@ describe('Trace correlation api<->ai (e2e)', () => {
           stdio: 'ignore',
           detached: true,
         });
-    await waitForHealth(30000);
+    await waitForHealth(60000);
   });
 
   afterAll(() => {

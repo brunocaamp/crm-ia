@@ -7,6 +7,7 @@ import {
   unique,
   uuid,
 } from 'drizzle-orm/pg-core';
+import { folders } from './folders';
 import { currentTenantId } from './rls';
 import { tenants } from './tenants';
 
@@ -20,6 +21,11 @@ export const projects = pgTable(
     tenantId: uuid('tenant_id')
       .notNull()
       .references(() => tenants.id, { onDelete: 'cascade' }),
+    // Pasta que organiza o projeto (F1-T2). Nullable: projeto pode ficar
+    // "sem pasta". Deletar a pasta desfilia o projeto (SET NULL), nunca apaga.
+    folderId: uuid('folder_id').references(() => folders.id, {
+      onDelete: 'set null',
+    }),
     name: text('name').notNull(),
     description: text('description'),
     createdAt: timestamp('created_at', { withTimezone: true })

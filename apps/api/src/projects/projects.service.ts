@@ -4,6 +4,7 @@ import { EVENT_BUS, type EventPublisher } from '../bus/event-bus.interface';
 import { TenantContextService } from '../context/tenant-context.service';
 import { OutboundContextService } from '../context/outbound-context.service';
 import { projects } from '../db/schema';
+import { PG_FOREIGN_KEY_VIOLATION, pgErrorCode } from '../db/pg-error';
 import { TenantDbService } from '../db/tenant-db.service';
 import type { CreateProjectDto } from './dto/create-project.dto';
 import type { UpdateProjectDto } from './dto/update-project.dto';
@@ -36,11 +37,23 @@ export class ProjectsService {
   async create(dto: CreateProjectDto) {
     const tenantId = this.tenantId;
     const created = await this.tenantDb.withTenant(tenantId, async (tx) => {
-      const [row] = await tx
-        .insert(projects)
-        .values({ tenantId, name: dto.name, description: dto.description })
-        .returning();
-      return row;
+      try {
+        const [row] = await tx
+          .insert(projects)
+          .values({
+            tenantId,
+            name: dto.name,
+            description: dto.description,
+            folderId: dto.folderId ?? null,
+          })
+          .returning();
+        return row;
+      } catch (error) {
+        if (pgErrorCode(error) === PG_FOREIGN_KEY_VIOLATION) {
+          throw new NotFoundException('Pasta nao encontrada');
+        }
+        throw error;
+      }
     });
 
     // Publicado APOS a transacao commitar (nao dentro do withTenant) — nao
@@ -63,19 +76,27 @@ export class ProjectsService {
   async update(id: string, dto: UpdateProjectDto) {
     const tenantId = this.tenantId;
     return this.tenantDb.withTenant(tenantId, async (tx) => {
-      const [updated] = await tx
-        .update(projects)
-        .set({
-          name: dto.name,
-          description: dto.description,
-          updatedAt: new Date(),
-        })
-        .where(and(eq(projects.id, id), eq(projects.tenantId, tenantId)))
-        .returning();
-      if (!updated) {
-        throw new NotFoundException('Projeto nao encontrado');
+      try {
+        const [updated] = await tx
+          .update(projects)
+          .set({
+            name: dto.name,
+            description: dto.description,
+            folderId: dto.folderId === undefined ? undefined : dto.folderId,
+            updatedAt: new Date(),
+          })
+          .where(and(eq(projects.id, id), eq(projects.tenantId, tenantId)))
+          .returning();
+        if (!updated) {
+          throw new NotFoundException('Projeto nao encontrado');
+        }
+        return updated;
+      } catch (error) {
+        if (pgErrorCode(error) === PG_FOREIGN_KEY_VIOLATION) {
+          throw new NotFoundException('Pasta nao encontrada');
+        }
+        throw error;
       }
-      return updated;
     });
   }
 

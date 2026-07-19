@@ -7,6 +7,7 @@ import {
 import { and, eq } from 'drizzle-orm';
 import { isRole, Role } from '../authz/role';
 import { memberships, roles, users } from '../db/schema';
+import { PG_UNIQUE_VIOLATION, pgErrorCode } from '../db/pg-error';
 import { TenantDbService } from '../db/tenant-db.service';
 import type { LoginDto } from './dto/login.dto';
 import type { LogoutDto } from './dto/logout.dto';
@@ -19,24 +20,6 @@ import { TokenService } from './token.service';
 export interface SessionTokens {
   accessToken: string;
   refreshToken: string;
-}
-
-const UNIQUE_VIOLATION = '23505';
-
-// Drizzle envolve erros do driver pg (DrizzleQueryError → cause). Anda a
-// cadeia de causes procurando um SQLSTATE, sem usar `any`.
-function pgErrorCode(error: unknown): string | undefined {
-  let current: unknown = error;
-  const seen = new Set<unknown>();
-  while (current && typeof current === 'object' && !seen.has(current)) {
-    seen.add(current);
-    const code = (current as { code?: unknown }).code;
-    if (typeof code === 'string') {
-      return code;
-    }
-    current = (current as { cause?: unknown }).cause;
-  }
-  return undefined;
 }
 
 @Injectable()
@@ -70,7 +53,7 @@ export class AuthService {
           passwordHash,
         });
       } catch (error) {
-        if (pgErrorCode(error) === UNIQUE_VIOLATION) {
+        if (pgErrorCode(error) === PG_UNIQUE_VIOLATION) {
           throw new ConflictException('E-mail ja cadastrado');
         }
         throw error;

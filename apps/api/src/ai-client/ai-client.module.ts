@@ -1,5 +1,6 @@
 import { HttpModule } from '@nestjs/axios';
 import { Module } from '@nestjs/common';
+import { AiChatClientService } from './ai-chat-client.service';
 import { AiClientService } from './ai-client.service';
 
 @Module({
@@ -9,7 +10,7 @@ import { AiClientService } from './ai-client.service';
       timeout: 5000,
     }),
   ],
-  providers: [AiClientService],
-  exports: [AiClientService],
+  providers: [AiClientService, AiChatClientService],
+  exports: [AiClientService, AiChatClientService],
 })
 export class AiClientModule {}
