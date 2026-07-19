@@ -3,10 +3,12 @@ node_modules
 dist
 build
 coverage
+storybook-static
 .venv
 __pycache__
 pnpm-lock.yaml
 *.min.js
+next-env.d.ts
 
 # Hand-authored docs / harness config, not generated code
 .claude/

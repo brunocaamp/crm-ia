@@ -1,0 +1,77 @@
+import { TrendingDown, TrendingUp } from 'lucide-react';
+import * as React from 'react';
+
+import { cn } from '@/lib/utils';
+import { Card, CardContent, CardHeader } from './card';
+
+type KpiDelta = {
+  value: string;
+  direction: 'up' | 'down';
+};
+
+type KpiCardProps = Omit<React.ComponentProps<typeof Card>, 'children'> & {
+  label: string;
+  value: React.ReactNode;
+  /** Variacao vs periodo anterior; cor segue a direcao (success/destructive). */
+  delta?: KpiDelta;
+  icon?: React.ComponentType<{ className?: string }>;
+  loading?: boolean;
+  /** Mensagem de erro (ex.: falha ao carregar a metrica). */
+  error?: string;
+};
+
+/** Cartao de metrica de dashboard. Estados: default / loading / error. */
+function KpiCard({
+  label,
+  value,
+  delta,
+  icon: Icon,
+  loading = false,
+  error,
+  className,
+  ...props
+}: KpiCardProps) {
+  return (
+    <Card className={cn('gap-4', className)} aria-busy={loading || undefined} {...props}>
+      <CardHeader className="flex-row items-center justify-between gap-2">
+        <span className="text-sm font-medium text-muted-foreground">{label}</span>
+        {Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /> : null}
+      </CardHeader>
+      <CardContent>
+        {loading ? (
+          <div className="flex flex-col gap-2" aria-hidden="true">
+            <div className="h-7 w-24 animate-pulse rounded-md bg-muted" />
+            <div className="h-4 w-16 animate-pulse rounded-md bg-muted" />
+          </div>
+        ) : error ? (
+          <p role="alert" className="text-sm font-medium text-destructive">
+            {error}
+          </p>
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className="font-heading text-2xl font-semibold tracking-tight text-foreground">
+              {value}
+            </span>
+            {delta ? (
+              <span
+                className={cn(
+                  'inline-flex items-center gap-1 text-sm font-medium',
+                  delta.direction === 'up' ? 'text-success' : 'text-destructive',
+                )}
+              >
+                {delta.direction === 'up' ? (
+                  <TrendingUp className="size-4" aria-hidden="true" />
+                ) : (
+                  <TrendingDown className="size-4" aria-hidden="true" />
+                )}
+                {delta.value}
+              </span>
+            ) : null}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+export { KpiCard };

@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     'out/**',
     'build/**',
     'next-env.d.ts',
+    // Build output do Storybook — nao lintar artefatos gerados.
+    'storybook-static/**',
   ]),
 ]);
 

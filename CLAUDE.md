@@ -59,6 +59,12 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 - Nomes em inglês no código; comentários podem ser em PT-BR.
 - Um módulo = uma responsabilidade. Sem dependência circular entre módulos.
 
+## Design System (F0-T7)
+- Base visual em `apps/web` (Next 16 + Tailwind v4 CSS-first + shadcn/base-ui). **Zero hardcoded**: cor/tamanho sempre via token — nada de hex ou px avulso dentro de componente.
+- Tokens em `src/app/globals.css`: marca (`--primary` azul), semânticas (`--success/--warning/--info/--destructive` + `-foreground`), neutros/tipografia/radius (shadcn), elevação (`--shadow-*`) e motion (`--duration-*`, `--ease-fluid`, `--default-transition-*`). Novo token entra aqui **e** no mapa `@theme inline`, sempre em light **e** `.dark`.
+- Componentes core em `src/components/ui/` (padrão `cva` + `cn` + `data-slot`, a11y via ARIA/base-ui). Todo componente novo leva variantes/estados + `.stories.tsx` (Storybook) + `.test.tsx` (render + `axe` a11y).
+- Storybook (`pnpm --filter @crm-ia/web storybook`) documenta; testes rodam em vitest/jsdom (`pnpm --filter @crm-ia/web test`) — separados de propósito: `axe` em jsdom pula `color-contrast`, que o painel a11y do Storybook cobre no browser.
+
 ## Fluxo de trabalho obrigatório
 - Trabalhe em **feature branch**. **Nunca** faça push direto para `main`.
 - **TDD quando possível:** escreva/atualize testes e rode a suíte ANTES de dizer que terminou.
