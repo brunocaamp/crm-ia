@@ -50,12 +50,24 @@ def _otlp_metrics_endpoint() -> str | None:
     return os.environ.get("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT")
 
 
+# Guards de idempotencia (F1-T1): create_app() pode ser chamado varias vezes
+# nos testes; providers globais/LoggingInstrumentor so podem ser registrados
+# uma vez por processo (re-registrar gera warning/erro do OTel). A
+# instrumentacao do FastAPI continua por-app.
+_LOGGING_INITIALIZED = False
+_TRACING_GLOBALS_INITIALIZED = False
+
+
 def setup_logging() -> None:
     """Log estruturado em JSON, com trace_id/span_id injetados pelo
     LoggingInstrumentor — cada linha correlaciona com a trace correspondente
     no Jaeger. Nao usa o sinal "Logs" do OTel (menos maduro); e so JSON com a
     chave certa.
     """
+    global _LOGGING_INITIALIZED
+    if _LOGGING_INITIALIZED:
+        return
+    _LOGGING_INITIALIZED = True
     handler = logging.StreamHandler()
     handler.setFormatter(JsonFormatter(_LOG_FORMAT, rename_fields=_RENAME_FIELDS))
     root = logging.getLogger()
@@ -75,20 +87,23 @@ def setup_tracing(app: FastAPI) -> None:
     chamador). Tambem registra um MeterProvider (metricas "conectadas" —
     ver _otlp_metrics_endpoint) e a correlacao de logs com trace_id.
     """
-    resource = Resource.create({SERVICE_NAME: SERVICE_NAME_VALUE})
+    global _TRACING_GLOBALS_INITIALIZED
+    if not _TRACING_GLOBALS_INITIALIZED:
+        _TRACING_GLOBALS_INITIALIZED = True
+        resource = Resource.create({SERVICE_NAME: SERVICE_NAME_VALUE})
 
-    tracer_provider = TracerProvider(resource=resource)
-    trace_exporter = OTLPSpanExporter(endpoint=f"{_otlp_traces_endpoint()}/v1/traces")
-    tracer_provider.add_span_processor(BatchSpanProcessor(trace_exporter))
-    trace.set_tracer_provider(tracer_provider)
+        tracer_provider = TracerProvider(resource=resource)
+        trace_exporter = OTLPSpanExporter(endpoint=f"{_otlp_traces_endpoint()}/v1/traces")
+        tracer_provider.add_span_processor(BatchSpanProcessor(trace_exporter))
+        trace.set_tracer_provider(tracer_provider)
 
-    metrics_endpoint = _otlp_metrics_endpoint()
-    metric_readers = []
-    if metrics_endpoint:
-        metric_exporter = OTLPMetricExporter(endpoint=f"{metrics_endpoint}/v1/metrics")
-        metric_readers.append(PeriodicExportingMetricReader(metric_exporter))
-    meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)
-    metrics.set_meter_provider(meter_provider)
+        metrics_endpoint = _otlp_metrics_endpoint()
+        metric_readers = []
+        if metrics_endpoint:
+            metric_exporter = OTLPMetricExporter(endpoint=f"{metrics_endpoint}/v1/metrics")
+            metric_readers.append(PeriodicExportingMetricReader(metric_exporter))
+        meter_provider = MeterProvider(resource=resource, metric_readers=metric_readers)
+        metrics.set_meter_provider(meter_provider)
 
     FastAPIInstrumentor.instrument_app(app)
 
