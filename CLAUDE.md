@@ -65,6 +65,12 @@ CRM/hub para times de marketing e tráfego, orientado a IA. Módulos em escopo a
 - Componentes core em `src/components/ui/` (padrão `cva` + `cn` + `data-slot`, a11y via ARIA/base-ui). Todo componente novo leva variantes/estados + `.stories.tsx` (Storybook) + `.test.tsx` (render + `axe` a11y).
 - Storybook (`pnpm --filter @crm-ia/web storybook`) documenta; testes rodam em vitest/jsdom (`pnpm --filter @crm-ia/web test`) — separados de propósito: `axe` em jsdom pula `color-contrast`, que o painel a11y do Storybook cobre no browser.
 
+## App shell + auth do frontend (F0-T8)
+- **Sessão server-side:** os tokens do NestJS ficam em cookies httpOnly (nunca no JS do cliente). Login/logout são Server Actions (`src/lib/auth-actions.ts`); `src/proxy.ts` (o ex-`middleware` do Next 16) faz o check **otimista** por presença do cookie; o DAL (`src/lib/dal.ts` → `verifySession()` via `/auth/me`) é o check **autoritativo**. Chamadas web→api são server-side (`src/lib/api.ts` + `API_BASE_URL`) — sem CORS, token nunca no browser.
+- **Rotas:** `(auth)/login` público; `(app)/*` protegido pelo shell (`(app)/layout.tsx`). O nome do cookie/TTL mora em `src/lib/auth-cookies.ts` (o access cookie expira junto com o TTL do access token pra não criar cookie órfão → loop de redirect).
+- **RBAC do front:** `src/lib/rbac.ts` **espelha** a hierarquia de `apps/api/src/authz/role.ts` e filtra `NAV_ITEMS` por papel **no servidor** — item sem permissão não é renderizado (não só escondido). Fonte de verdade continua no backend (`@Roles`). Mudou o piso de um módulo? Ajuste `minRole` em `NAV_ITEMS` **e** o guard no backend.
+- **Tenant:** o login coleta o **UUID do tenant** (o `/auth/login` exige UUID; não há resolução slug→id sem auth). `GET /tenants/current` (NestJS, read-only, RLS-scoped) dá o nome amigável pro shell.
+
 ## Fluxo de trabalho obrigatório
 - Trabalhe em **feature branch**. **Nunca** faça push direto para `main`.
 - **TDD quando possível:** escreva/atualize testes e rode a suíte ANTES de dizer que terminou.

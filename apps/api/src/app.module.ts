@@ -13,6 +13,7 @@ import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { HealthModule } from './health/health.module';
 import { LoggerModule } from './logger/logger.module';
 import { ProjectsModule } from './projects/projects.module';
+import { TenantsModule } from './tenants/tenants.module';
 
 @Module({
   imports: [
@@ -21,6 +22,7 @@ import { ProjectsModule } from './projects/projects.module';
     DbModule,
     AuthModule,
     ProjectsModule,
+    TenantsModule,
     HealthModule,
     AiClientModule,
     DiagnosticsModule,

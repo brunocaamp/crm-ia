@@ -40,4 +40,4 @@ function SidebarItem({
   );
 }
 
-export { SidebarItem };
+export { SidebarItem, sidebarItemClass };
