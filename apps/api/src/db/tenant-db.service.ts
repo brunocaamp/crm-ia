@@ -47,6 +47,12 @@ export class TenantDbService implements OnModuleDestroy {
     });
   }
 
+  // Usado pelo /ready (health check): confirma que da pra abrir conexao e
+  // rodar query como app_user. Nao precisa de tenant — e so um "estou vivo".
+  async ping(): Promise<void> {
+    await this.pool.query('SELECT 1');
+  }
+
   async onModuleDestroy(): Promise<void> {
     await this.pool.end();
   }

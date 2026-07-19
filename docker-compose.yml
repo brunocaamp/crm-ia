@@ -31,6 +31,38 @@ services:
       timeout: 5s
       retries: 10
 
+  ai:
+    build: ./services/ai
+    restart: unless-stopped
+    environment:
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://jaeger:4318}
+    ports:
+      - '${AI_SERVICE_PORT:-8000}:8000'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')",
+        ]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Recebe OTLP nativamente (traces das duas apps). UI em localhost:16686.
+  # Sem HEALTHCHECK de proposito: a imagem all-in-one nao traz wget/curl/nc
+  # para um check simples, e o servico sobe rapido (poucos segundos).
+  jaeger:
+    image: jaegertracing/all-in-one:1.62.0
+    restart: unless-stopped
+    environment:
+      COLLECTOR_OTLP_ENABLED: 'true'
+    ports:
+      - '16686:16686' # UI
+      - '4317:4317' # OTLP gRPC
+      - '4318:4318' # OTLP HTTP
+
 volumes:
   postgres_data:
   redis_data:

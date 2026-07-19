@@ -9,6 +9,14 @@ authors = [
 requires-python = ">=3.13"
 dependencies = [
     "fastapi>=0.139.2",
+    "langfuse>=4.14.0",
+    "opentelemetry-api>=1.44.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.44.0",
+    "opentelemetry-instrumentation-fastapi>=0.65b0",
+    "opentelemetry-instrumentation-logging>=0.65b0",
+    "opentelemetry-sdk>=1.44.0",
+    "python-dotenv>=1.2.2",
+    "python-json-logger>=4.1.0",
     "uvicorn[standard]>=0.51.0",
 ]
 

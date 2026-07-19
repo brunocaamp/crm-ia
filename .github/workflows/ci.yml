@@ -30,13 +30,13 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Start Postgres (pgvector + TimescaleDB) and Redis
-        run: docker compose up -d --build --wait postgres redis
+      - name: Start Postgres, Redis, Jaeger and the AI service
+        run: docker compose up -d --build --wait postgres redis jaeger ai
 
       - name: Run migrations
         run: pnpm --filter @crm-ia/api db:migrate
 
-      - name: Integration tests (RLS isolation + auth + RBAC + event bus) (e2e)
+      - name: Integration tests (RLS + auth + RBAC + event bus + observability) (e2e)
         run: pnpm --filter @crm-ia/api test:e2e
 
   python:

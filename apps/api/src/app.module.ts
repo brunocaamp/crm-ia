@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { AiClientModule } from './ai-client/ai-client.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
@@ -8,10 +9,22 @@ import { RolesGuard } from './authz/roles.guard';
 import { ContextModule } from './context/context.module';
 import { TenantContextInterceptor } from './context/tenant-context.interceptor';
 import { DbModule } from './db/db.module';
+import { DiagnosticsModule } from './diagnostics/diagnostics.module';
+import { HealthModule } from './health/health.module';
+import { LoggerModule } from './logger/logger.module';
 import { ProjectsModule } from './projects/projects.module';
 
 @Module({
-  imports: [ContextModule, DbModule, AuthModule, ProjectsModule],
+  imports: [
+    LoggerModule,
+    ContextModule,
+    DbModule,
+    AuthModule,
+    ProjectsModule,
+    HealthModule,
+    AiClientModule,
+    DiagnosticsModule,
+  ],
   controllers: [AppController],
   providers: [
     AppService,
