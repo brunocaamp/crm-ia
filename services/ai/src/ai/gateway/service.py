@@ -24,13 +24,14 @@ from ai.gateway.adapters.base import (
     ProviderAdapter,
     ProviderError,
     StreamEnd,
+    SupportsEmbedding,
     TextDelta,
 )
 from ai.gateway.adapters.openai_compat import OpenAICompatAdapter
 from ai.gateway.breaker import CircuitBreaker
 from ai.gateway.costs import CostTracker
 from ai.gateway.pricing import cost_micro_usd, micro_to_usd
-from ai.gateway.routing import ModelSpec, resolve_candidates
+from ai.gateway.routing import ModelSpec, resolve_candidates, resolve_embedding
 from ai.gateway.schemas import (
     ChatCompletion,
     ChatCompletionChunk,
@@ -39,6 +40,10 @@ from ai.gateway.schemas import (
     Choice,
     ChunkChoice,
     ChunkDelta,
+    EmbeddingData,
+    EmbeddingRequest,
+    EmbeddingResponse,
+    EmbeddingUsage,
     Usage,
 )
 from ai.gateway.telemetry import observe_completion, record_langfuse_generation
@@ -218,6 +223,47 @@ class GatewayService:
         if not had_adapter:
             raise NoProviderAvailableError()
         raise AllProvidersFailedError(reasons)
+
+    async def embed(self, request: EmbeddingRequest, ctx: RequestContext) -> EmbeddingResponse:
+        # Embeddings so pela OpenAI nativa (sem cadeia/fallback). Passa pelos
+        # mesmos cost caps e contabilizacao do chat (cobra so input).
+        await self._costs.check_caps(ctx.tenant_id, ctx.session_id)
+        spec = resolve_embedding(request.model)
+        adapter = self._adapters.get(spec.provider)
+        if not isinstance(adapter, SupportsEmbedding):
+            raise NoProviderAvailableError()
+
+        inputs = [request.input] if isinstance(request.input, str) else request.input
+        try:
+            result = await adapter.embed(spec.remote_model, inputs)
+        except ProviderError as error:
+            raise AllProvidersFailedError([f"{spec.provider}: {error.detail}"]) from None
+
+        cost_micro = cost_micro_usd(spec.model, result.prompt_tokens, 0)
+        await self._costs.charge(
+            tenant_id=ctx.tenant_id,
+            project_id=ctx.project_id,
+            session_id=ctx.session_id,
+            model=spec.model,
+            provider=spec.provider,
+            prompt_tokens=result.prompt_tokens,
+            completion_tokens=0,
+            cost_micro=cost_micro,
+            usage_estimated=result.usage_estimated,
+        )
+        return EmbeddingResponse(
+            data=[
+                EmbeddingData(index=i, embedding=vector)
+                for i, vector in enumerate(result.embeddings)
+            ],
+            model=spec.model,
+            provider=spec.provider,
+            usage=EmbeddingUsage(
+                prompt_tokens=result.prompt_tokens,
+                total_tokens=result.prompt_tokens,
+                cost_usd=micro_to_usd(cost_micro),
+            ),
+        )
 
     async def open_stream(
         self, request: ChatCompletionRequest, ctx: RequestContext

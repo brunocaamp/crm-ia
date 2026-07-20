@@ -15,6 +15,7 @@ from openai import AsyncOpenAI
 from ai.gateway.adapters.base import (
     ChatParams,
     CompletionResult,
+    EmbeddingResult,
     ProviderAuthError,
     ProviderBadRequest,
     ProviderError,
@@ -114,6 +115,24 @@ class OpenAICompatAdapter:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             usage_estimated=estimated,
+        )
+
+    async def embed(self, model: str, inputs: list[str]) -> EmbeddingResult:
+        try:
+            response = await self._client.embeddings.create(model=model, input=inputs)
+        except Exception as error:
+            raise _map_error(self.provider, error) from None
+        # A API devolve os embeddings possivelmente fora de ordem; reordena por index.
+        ordered = sorted(response.data, key=lambda d: d.index)
+        embeddings = [list(d.embedding) for d in ordered]
+        usage = response.usage
+        if usage is not None:
+            prompt_tokens, estimated = usage.prompt_tokens, False
+        else:
+            prompt_tokens = sum(estimate_tokens(text) for text in inputs)
+            estimated = True
+        return EmbeddingResult(
+            embeddings=embeddings, prompt_tokens=prompt_tokens, usage_estimated=estimated
         )
 
     async def stream(self, model: str, params: ChatParams) -> AsyncIterator[TextDelta | StreamEnd]:

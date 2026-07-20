@@ -10,7 +10,7 @@ O corpo cru pode conter eco de credencial/payload e vaza em log/response.
 
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 from ai.gateway.schemas import ChatMessage, FinishReason
 
@@ -32,6 +32,13 @@ class CompletionResult:
     completion_tokens: int
     # True quando o provedor nao devolveu usage e os tokens sao estimativa
     # local (chars/4) — o custo derivado e aproximado, nunca zero.
+    usage_estimated: bool = False
+
+
+@dataclass(frozen=True)
+class EmbeddingResult:
+    embeddings: list[list[float]]
+    prompt_tokens: int
     usage_estimated: bool = False
 
 
@@ -97,6 +104,16 @@ class ProviderAdapter(Protocol):
     async def complete(self, model: str, params: ChatParams) -> CompletionResult: ...
 
     def stream(self, model: str, params: ChatParams) -> AsyncIterator[StreamEvent]: ...
+
+
+@runtime_checkable
+class SupportsEmbedding(Protocol):
+    """Nem todo provedor embeda (ex.: Anthropic nao) — isinstance filtra em
+    runtime quem tem a capability, sem acoplar o service a uma classe concreta."""
+
+    provider: str
+
+    async def embed(self, model: str, inputs: list[str]) -> EmbeddingResult: ...
 
 
 def estimate_tokens(text: str) -> int:

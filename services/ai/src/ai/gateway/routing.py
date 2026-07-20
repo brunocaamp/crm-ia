@@ -103,6 +103,28 @@ TIERS: dict[str, list[str]] = {
 }
 
 
+# Embeddings so pela OpenAI nativa (OpenRouter nao faz embeddings de forma
+# confiavel). Sem cadeia/fallback: modelo → provedor unico. `remote_model` = o
+# proprio nome (OpenAI usa o nome canonico).
+class UnknownEmbeddingModelError(Exception):
+    def __init__(self, model: str) -> None:
+        self.model = model
+        super().__init__(f"modelo de embedding desconhecido: {model}")
+
+
+EMBEDDING_MODELS: dict[str, str] = {
+    "text-embedding-3-small": "openai",
+    "text-embedding-3-large": "openai",
+}
+
+
+def resolve_embedding(model_field: str) -> ModelSpec:
+    provider = EMBEDDING_MODELS.get(model_field)
+    if provider is None:
+        raise UnknownEmbeddingModelError(model_field)
+    return ModelSpec(model=model_field, provider=provider, remote_model=model_field)
+
+
 def _expand(models: list[str]) -> list[ModelSpec]:
     return [spec for m in models if m in MODEL_ROUTES for spec in MODEL_ROUTES[m]]
 

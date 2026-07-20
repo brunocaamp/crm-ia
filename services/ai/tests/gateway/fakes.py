@@ -6,6 +6,7 @@ from ai.config import MICRO_USD, PROVIDER_NAMES, ProviderSettings, Settings
 from ai.gateway.adapters.base import (
     ChatParams,
     CompletionResult,
+    EmbeddingResult,
     ProviderError,
     StreamEnd,
     TextDelta,
@@ -80,4 +81,15 @@ class FakeAdapter:
             finish_reason="stop",
             prompt_tokens=self.prompt_tokens,
             completion_tokens=self.completion_tokens,
+        )
+
+    async def embed(self, model: str, inputs: list[str]) -> EmbeddingResult:
+        self.calls += 1
+        self.last_model = model
+        if self.fail_with is not None:
+            raise self.fail_with
+        # vetor determinístico curto (dimensao irrelevante pro gateway).
+        return EmbeddingResult(
+            embeddings=[[0.1, 0.2, 0.3] for _ in inputs],
+            prompt_tokens=self.prompt_tokens,
         )

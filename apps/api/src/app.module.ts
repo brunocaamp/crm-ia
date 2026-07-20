@@ -14,6 +14,7 @@ import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { FoldersModule } from './folders/folders.module';
 import { HealthModule } from './health/health.module';
 import { LoggerModule } from './logger/logger.module';
+import { MemoryModule } from './memory/memory.module';
 import { ProjectsModule } from './projects/projects.module';
 import { TenantsModule } from './tenants/tenants.module';
 
@@ -26,6 +27,7 @@ import { TenantsModule } from './tenants/tenants.module';
     ProjectsModule,
     FoldersModule,
     ConversationsModule,
+    MemoryModule,
     TenantsModule,
     HealthModule,
     AiClientModule,

@@ -152,4 +152,140 @@ describe('AiChatClientService', () => {
 
     await gateway.close();
   });
+
+  it('createEmbedding: forwards inputs and returns embeddings ordered by index', async () => {
+    let receivedBody: unknown;
+    let receivedHeaders: Record<string, unknown> = {};
+    const gateway = await startFakeGateway((req, res) => {
+      receivedHeaders = req.headers;
+      let raw = '';
+      req.on('data', (c: Buffer) => (raw += c.toString()));
+      req.on('end', () => {
+        receivedBody = JSON.parse(raw);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            object: 'list',
+            model: 'text-embedding-3-large',
+            provider: 'openai',
+            // fora de ordem de proposito: o client deve reordenar por index
+            data: [
+              { index: 1, embedding: [0.4, 0.5] },
+              { index: 0, embedding: [0.1, 0.2] },
+            ],
+            usage: { prompt_tokens: 4, total_tokens: 4 },
+          }),
+        );
+      });
+    });
+
+    process.env.AI_SERVICE_URL = gateway.url;
+    const client = new AiChatClientService();
+    const result = await client.createEmbedding(
+      ['a', 'b'],
+      'text-embedding-3-large',
+      {
+        tenantId: 'tenant-1',
+        projectId: 'project-1',
+      },
+    );
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('expected ok');
+    expect(result.embeddings).toEqual([
+      [0.1, 0.2],
+      [0.4, 0.5],
+    ]);
+    expect(receivedHeaders['x-tenant-id']).toBe('tenant-1');
+    expect(receivedHeaders['x-project-id']).toBe('project-1');
+    expect(receivedBody).toEqual({
+      model: 'text-embedding-3-large',
+      input: ['a', 'b'],
+    });
+
+    await gateway.close();
+  });
+
+  it('createEmbedding: returns a typed error on a gateway error status', async () => {
+    const gateway = await startFakeGateway((_req, res) => {
+      res.writeHead(503, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          error: {
+            message: 'sem provedor',
+            type: 'gateway_error',
+            code: 'no_provider_available',
+          },
+        }),
+      );
+    });
+
+    process.env.AI_SERVICE_URL = gateway.url;
+    const client = new AiChatClientService();
+    const result = await client.createEmbedding(
+      ['x'],
+      'text-embedding-3-large',
+      {
+        tenantId: 'tenant-1',
+      },
+    );
+
+    expect(result.kind).toBe('error');
+    if (result.kind !== 'error') throw new Error('expected error');
+    expect(result.status).toBe(503);
+    expect(result.body.error.code).toBe('no_provider_available');
+
+    await gateway.close();
+  });
+
+  it('createChatCompletion: returns content/usage from a non-stream completion', async () => {
+    let receivedBody: unknown;
+    const gateway = await startFakeGateway((req, res) => {
+      let raw = '';
+      req.on('data', (c: Buffer) => (raw += c.toString()));
+      req.on('end', () => {
+        receivedBody = JSON.parse(raw);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-x',
+            object: 'chat.completion',
+            model: 'gpt-4o-mini',
+            provider: 'openai',
+            choices: [
+              {
+                message: { role: 'assistant', content: 'resumo' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: {
+              prompt_tokens: 10,
+              completion_tokens: 2,
+              total_tokens: 12,
+            },
+          }),
+        );
+      });
+    });
+
+    process.env.AI_SERVICE_URL = gateway.url;
+    const client = new AiChatClientService();
+    const result = await client.createChatCompletion(
+      [{ role: 'user', content: 'resuma isso' }],
+      'fast',
+      { tenantId: 'tenant-1' },
+    );
+
+    expect(result.kind).toBe('ok');
+    if (result.kind !== 'ok') throw new Error('expected ok');
+    expect(result.content).toBe('resumo');
+    expect(result.provider).toBe('openai');
+    expect(receivedBody).toEqual({
+      model: 'fast',
+      messages: [{ role: 'user', content: 'resuma isso' }],
+      stream: false,
+    });
+
+    await gateway.close();
+  });
 });

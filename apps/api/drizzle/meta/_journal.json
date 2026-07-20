@@ -29,6 +29,13 @@
       "when": 1784490017068,
       "tag": "0003_chat_persistence",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1784512986412,
+      "tag": "0004_memory_rag",
+      "breakpoints": true
     }
   ]
 }

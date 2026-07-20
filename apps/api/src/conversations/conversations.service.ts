@@ -1,13 +1,25 @@
-import { HttpException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  HttpException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { and, asc, eq } from 'drizzle-orm';
 import {
   AiChatClientService,
   type GatewayChatMessage,
   type GatewayChunk,
 } from '../ai-client/ai-chat-client.service';
+import { EVENT_BUS, type EventPublisher } from '../bus/event-bus.interface';
+import { OutboundContextService } from '../context/outbound-context.service';
 import { TenantContextService } from '../context/tenant-context.service';
 import { conversations, messages, projects } from '../db/schema';
 import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
+import {
+  MEMORY_CAPTURE_TOPIC,
+  MemoryService,
+  type MemoryCapturePayload,
+} from '../memory/memory.service';
 import type { CreateConversationDto } from './dto/create-conversation.dto';
 import type { SendMessageDto } from './dto/send-message.dto';
 import type { UpdateConversationDto } from './dto/update-conversation.dto';
@@ -21,15 +33,27 @@ export interface AssistantMessageResult {
   costMicroUsd: number | null;
 }
 
-// Chat persistente (F1-T2). Toda operacao roda sob withTenant (RLS); toda
-// conversa/mensagem e escopada por projeto. RBAC: Role.USER para tudo — sem
-// checagem de dono (decisao explicita do usuario, ver CLAUDE.md F1-T2).
+// Formata as memorias recuperadas como um bloco de contexto para o system prompt.
+function buildMemoryContext(notes: string[]): string {
+  const bullets = notes.map((n) => `- ${n}`).join('\n');
+  return (
+    'Contexto relevante da memoria de longo prazo do usuario (use se ajudar; ' +
+    `ignore se nao for relevante):\n${bullets}`
+  );
+}
+
+// Chat persistente (F1-T2) + RAG opt-in (F1-T3). Toda operacao roda sob
+// withTenant (RLS); toda conversa/mensagem e escopada por projeto. RBAC:
+// Role.USER para tudo — sem checagem de dono (ver CLAUDE.md F1-T2).
 @Injectable()
 export class ConversationsService {
   constructor(
     private readonly tenantDb: TenantDbService,
     private readonly tenantContext: TenantContextService,
     private readonly aiChatClient: AiChatClientService,
+    private readonly memoryService: MemoryService,
+    private readonly outboundContext: OutboundContextService,
+    @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
   ) {}
 
   private get tenantId(): string {
@@ -127,7 +151,7 @@ export class ConversationsService {
     projectId: string,
     conversationId: string,
     dto: SendMessageDto,
-  ): Promise<{ chunks: AsyncIterable<GatewayChunk> }> {
+  ): Promise<{ chunks: AsyncIterable<GatewayChunk>; optedIn: boolean }> {
     const tenantId = this.tenantId;
     const { conversation, history } = await this.tenantDb.withTenant(
       tenantId,
@@ -151,10 +175,26 @@ export class ConversationsService {
       },
     );
 
-    const gatewayMessages: GatewayChatMessage[] = history.map((m) => ({
-      role: m.role,
-      content: m.content,
-    }));
+    // RAG opt-in (F1-T3): so recupera memoria se o usuario optou. Feito FORA da
+    // transacao acima (embeda a query no gateway — chamada de rede). Degrada
+    // gracioso: retrieveForChat retorna [] em qualquer falha, chat segue igual.
+    const optedIn = await this.memoryService.isOptedIn(projectId);
+    const gatewayMessages: GatewayChatMessage[] = [];
+    if (optedIn) {
+      const memoriesFound = await this.memoryService.retrieveForChat(
+        projectId,
+        dto.content,
+      );
+      if (memoriesFound.length > 0) {
+        gatewayMessages.push({
+          role: 'system',
+          content: buildMemoryContext(memoriesFound.map((m) => m.content)),
+        });
+      }
+    }
+    gatewayMessages.push(
+      ...history.map((m) => ({ role: m.role, content: m.content })),
+    );
 
     const result = await this.aiChatClient.streamChatCompletion({
       tenantId,
@@ -170,7 +210,29 @@ export class ConversationsService {
       // usuario ja foi salva acima, entao nao se perde mesmo sem resposta.
       throw new HttpException(result.body, result.status);
     }
-    return { chunks: result.chunks };
+    return { chunks: result.chunks, optedIn };
+  }
+
+  // Publica o evento de captura de memoria (F1-T3). Chamado pelo controller
+  // DEPOIS do turno, se opt-in. Publish e event-driven: o resumo+embedding
+  // (trabalho lento) roda no MemoryConsumer, fora do request. Sem opt-in, o
+  // controller nem chama isto — nada e publicado (nada persiste).
+  async captureMemory(
+    projectId: string,
+    conversationId: string,
+    userText: string,
+    assistantText: string,
+  ): Promise<void> {
+    const userId = this.userId;
+    if (!userId || !assistantText.trim()) {
+      return;
+    }
+    const envelope =
+      this.outboundContext.buildEventEnvelope<MemoryCapturePayload>(
+        MEMORY_CAPTURE_TOPIC,
+        { projectId, userId, conversationId, userText, assistantText },
+      );
+    await this.eventBus.publish(MEMORY_CAPTURE_TOPIC, envelope);
   }
 
   // Fase 2: chamada separada, curta, depois que o stream (bem ou mal

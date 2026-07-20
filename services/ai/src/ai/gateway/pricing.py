@@ -39,6 +39,9 @@ PRICES: dict[str, ModelPrice] = {
     # GLM (Z.ai)
     "glm-4.6": ModelPrice(0.60, 2.20),
     "glm-4.5-air": ModelPrice(0.20, 1.10),
+    # Embeddings (OpenAI) — cobram so input; output_usd = 0.
+    "text-embedding-3-small": ModelPrice(0.02, 0.00),
+    "text-embedding-3-large": ModelPrice(0.13, 0.00),
 }
 
 _UNKNOWN_MODEL_PRICE = ModelPrice(15.00, 75.00)

@@ -89,11 +89,12 @@ export class ConversationsController {
     @Body() dto: SendMessageDto,
     @Res() res: Response,
   ): Promise<void> {
-    const { chunks } = await this.conversationsService.beginSendMessage(
-      projectId,
-      conversationId,
-      dto,
-    );
+    const { chunks, optedIn } =
+      await this.conversationsService.beginSendMessage(
+        projectId,
+        conversationId,
+        dto,
+      );
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream',
@@ -152,6 +153,21 @@ export class ConversationsController {
         `data: ${JSON.stringify({ event: 'message.persist_failed', conversationId })}\n\n`,
       );
     } finally {
+      // Captura de memoria (F1-T3): so publica o evento se o usuario optou.
+      // Publish e barato (XADD); resumo+embedding rodam no worker, fora daqui.
+      // Best-effort: falha ao publicar nao derruba a resposta ja entregue.
+      if (optedIn) {
+        try {
+          await this.conversationsService.captureMemory(
+            projectId,
+            conversationId,
+            dto.content,
+            content,
+          );
+        } catch {
+          // logado pelo bus; nao afeta a resposta.
+        }
+      }
       res.write('data: [DONE]\n\n');
       res.end();
     }

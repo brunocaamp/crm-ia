@@ -12,8 +12,18 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ai.gateway.costs import CostCapExceededError, CostTracker
 from ai.gateway.pricing import micro_to_usd
-from ai.gateway.routing import MODEL_ROUTES, TIERS, UnknownModelError
-from ai.gateway.schemas import ChatCompletionRequest, ErrorBody, ErrorResponse
+from ai.gateway.routing import (
+    MODEL_ROUTES,
+    TIERS,
+    UnknownEmbeddingModelError,
+    UnknownModelError,
+)
+from ai.gateway.schemas import (
+    ChatCompletionRequest,
+    EmbeddingRequest,
+    ErrorBody,
+    ErrorResponse,
+)
 from ai.gateway.service import (
     AllProvidersFailedError,
     GatewayService,
@@ -60,7 +70,7 @@ def _map_gateway_error(error: Exception) -> JSONResponse:
             error_type="cost_cap",
             code="cost_cap_exceeded",
         )
-    if isinstance(error, UnknownModelError):
+    if isinstance(error, UnknownModelError | UnknownEmbeddingModelError):
         return _error(
             404,
             message=f"modelo/tier desconhecido: {error.model}",
@@ -120,6 +130,24 @@ async def chat_completions(
     except Exception as error:  # noqa: BLE001 — mapeado para HTTP tipado
         return _map_gateway_error(error)
     return JSONResponse(content=completion.model_dump(exclude_none=True))
+
+
+@router.post("/v1/embeddings", response_model=None)
+async def embeddings(
+    body: EmbeddingRequest,
+    request: Request,
+    x_tenant_id: Annotated[str | None, Header()] = None,
+    x_project_id: Annotated[str | None, Header()] = None,
+    x_session_id: Annotated[str | None, Header()] = None,
+) -> JSONResponse:
+    if not x_tenant_id:
+        return _missing_tenant()
+    ctx = RequestContext(tenant_id=x_tenant_id, project_id=x_project_id, session_id=x_session_id)
+    try:
+        response = await _gateway(request).embed(body, ctx)
+    except Exception as error:  # noqa: BLE001 — mapeado para HTTP tipado
+        return _map_gateway_error(error)
+    return JSONResponse(content=response.model_dump(exclude_none=True))
 
 
 @router.get("/v1/models")

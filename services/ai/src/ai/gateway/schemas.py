@@ -79,6 +79,35 @@ class ChatCompletionChunk(BaseModel):
     usage: Usage | None = None
 
 
+class EmbeddingRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    model: str
+    input: str | list[str] = Field(min_length=1)
+
+
+class EmbeddingData(BaseModel):
+    object: Literal["embedding"] = "embedding"
+    index: int
+    embedding: list[float]
+
+
+class EmbeddingUsage(BaseModel):
+    prompt_tokens: int
+    total_tokens: int
+    # Extensao do gateway (nao existe na OpenAI): custo estimado da chamada.
+    cost_usd: float | None = None
+
+
+class EmbeddingResponse(BaseModel):
+    object: Literal["list"] = "list"
+    data: list[EmbeddingData]
+    model: str
+    # Extensao do gateway: qual provedor atendeu.
+    provider: str
+    usage: EmbeddingUsage
+
+
 class ErrorBody(BaseModel):
     message: str
     type: str

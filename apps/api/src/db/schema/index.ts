@@ -1,5 +1,6 @@
 export { conversations } from './conversations';
 export { folders } from './folders';
+export { EMBEDDING_DIMENSIONS, memories, memoryConsent } from './memory';
 export { memberships } from './memberships';
 export { messageRoleEnum, messages } from './messages';
 export { projects } from './projects';
