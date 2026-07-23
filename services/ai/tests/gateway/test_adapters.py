@@ -19,7 +19,14 @@ from ai.gateway.adapters.base import (
     TextDelta,
 )
 from ai.gateway.adapters.openai_compat import OpenAICompatAdapter
-from ai.gateway.schemas import ChatMessage
+from ai.gateway.schemas import (
+    ChatMessage,
+    FunctionCall,
+    FunctionDef,
+    NamedToolChoice,
+    ToolCall,
+    ToolDef,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -32,6 +39,35 @@ PARAMS = ChatParams(
     temperature=1.5,
     top_p=None,
     stop="FIM",
+)
+
+_TOOL_DEF = ToolDef(
+    function=FunctionDef(
+        name="calc",
+        description="calcula",
+        parameters={"type": "object", "properties": {"x": {"type": "number"}}},
+    )
+)
+
+# Historico com um turno de tool completo: assistant pede a tool, tool responde.
+TOOL_PARAMS = ChatParams(
+    messages=[
+        ChatMessage(role="user", content="quanto e 2+2?"),
+        ChatMessage(
+            role="assistant",
+            tool_calls=[
+                ToolCall(id="call_1", function=FunctionCall(name="calc", arguments='{"x": 4}'))
+            ],
+        ),
+        ChatMessage(role="tool", tool_call_id="call_1", content="4"),
+        ChatMessage(role="tool", tool_call_id="call_2", content="8"),
+    ],
+    max_tokens=None,
+    temperature=None,
+    top_p=None,
+    stop=None,
+    tools=[_TOOL_DEF],
+    tool_choice="required",
 )
 
 
@@ -132,6 +168,87 @@ async def test_openai_compat_stream_normalizes_chunks() -> None:
     assert end.usage_estimated is False
 
 
+def test_openai_compat_sends_tools_and_serializes_tool_history() -> None:
+    adapter = _openai_adapter()
+    kwargs = adapter._request_kwargs("gpt-4o", TOOL_PARAMS)
+    # tools + tool_choice repassados
+    assert kwargs["tools"][0]["function"]["name"] == "calc"
+    assert kwargs["tool_choice"] == "required"
+    msgs = kwargs["messages"]
+    # assistant so com tool_calls: content omitido (aceito pela API OpenAI)
+    assert msgs[1]["role"] == "assistant"
+    assert "content" not in msgs[1]
+    assert msgs[1]["tool_calls"][0]["id"] == "call_1"
+    # mensagens tool preservam role/tool_call_id (OpenAI nao coalesce)
+    assert msgs[2] == {"role": "tool", "content": "4", "tool_call_id": "call_1"}
+    assert msgs[3]["tool_call_id"] == "call_2"
+
+
+def test_openai_compat_named_tool_choice_serialized() -> None:
+    adapter = _openai_adapter()
+    params = ChatParams(
+        messages=[ChatMessage(role="user", content="oi")],
+        max_tokens=None,
+        temperature=None,
+        top_p=None,
+        stop=None,
+        tools=[_TOOL_DEF],
+        tool_choice=NamedToolChoice(function={"name": "calc"}),
+    )
+    kwargs = adapter._request_kwargs("gpt-4o", params)
+    assert kwargs["tool_choice"] == {"type": "function", "function": {"name": "calc"}}
+
+
+async def test_openai_compat_parses_tool_calls_response() -> None:
+    adapter = _openai_adapter()
+    tool_call = SimpleNamespace(
+        id="call_9",
+        function=SimpleNamespace(name="calc", arguments='{"x": 2}'),
+    )
+    fake_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=None, tool_calls=[tool_call]),
+                finish_reason="tool_calls",
+            )
+        ],
+        usage=SimpleNamespace(prompt_tokens=7, completion_tokens=3),
+    )
+    adapter._client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(return_value=fake_response))
+        )
+    )
+    result = await adapter.complete("gpt-4o", TOOL_PARAMS)
+    assert result.finish_reason == "tool_calls"
+    assert result.text == ""
+    assert result.tool_calls is not None
+    [tc] = result.tool_calls
+    assert (tc.id, tc.function.name, tc.function.arguments) == ("call_9", "calc", '{"x": 2}')
+
+
+async def test_openai_compat_estimates_tokens_with_none_content() -> None:
+    # Historico com assistant content=None (so tool_calls) nao pode quebrar a
+    # estimativa quando o provedor nao devolve usage.
+    adapter = _openai_adapter()
+    fake_response = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content="ok", tool_calls=None), finish_reason="stop"
+            )
+        ],
+        usage=None,
+    )
+    adapter._client = SimpleNamespace(
+        chat=SimpleNamespace(
+            completions=SimpleNamespace(create=AsyncMock(return_value=fake_response))
+        )
+    )
+    result = await adapter.complete("gpt-4o", TOOL_PARAMS)
+    assert result.usage_estimated is True
+    assert result.prompt_tokens > 0  # nao explode com content None no historico
+
+
 # ------------------------------------------------------------------- Anthropic
 
 
@@ -213,3 +330,71 @@ async def test_anthropic_stream_normalizes_events() -> None:
     assert isinstance(end, StreamEnd)
     assert (end.prompt_tokens, end.completion_tokens) == (11, 6)
     assert end.finish_reason == "stop"
+
+
+def test_anthropic_request_maps_tool_history() -> None:
+    adapter = _anthropic_adapter()
+    kwargs = adapter._request_kwargs("claude-sonnet-4-5", TOOL_PARAMS)
+    # tools traduzidas para o shape Anthropic (input_schema)
+    assert kwargs["tools"][0] == {
+        "name": "calc",
+        "description": "calcula",
+        "input_schema": {"type": "object", "properties": {"x": {"type": "number"}}},
+    }
+    # "required" -> {"type": "any"}
+    assert kwargs["tool_choice"] == {"type": "any"}
+    msgs = kwargs["messages"]
+    # user comum, depois assistant com bloco tool_use
+    assert msgs[0] == {"role": "user", "content": "quanto e 2+2?"}
+    assert msgs[1]["role"] == "assistant"
+    assert msgs[1]["content"][0] == {
+        "type": "tool_use",
+        "id": "call_1",
+        "name": "calc",
+        "input": {"x": 4},
+    }
+    # REGRA DURA: as 2 mensagens tool consecutivas viram UM user com 2 tool_result
+    assert msgs[2]["role"] == "user"
+    results = msgs[2]["content"]
+    assert [r["tool_use_id"] for r in results] == ["call_1", "call_2"]
+    assert all(r["type"] == "tool_result" for r in results)
+
+
+def test_anthropic_tool_choice_none_omits_tools() -> None:
+    adapter = _anthropic_adapter()
+    params = ChatParams(
+        messages=[ChatMessage(role="user", content="oi")],
+        max_tokens=None,
+        temperature=None,
+        top_p=None,
+        stop=None,
+        tools=[_TOOL_DEF],
+        tool_choice="none",
+    )
+    kwargs = adapter._request_kwargs("claude-sonnet-4-5", params)
+    assert "tools" not in kwargs
+    assert "tool_choice" not in kwargs
+
+
+async def test_anthropic_response_maps_tool_use() -> None:
+    adapter = _anthropic_adapter()
+    fake_response = SimpleNamespace(
+        content=[
+            SimpleNamespace(type="text", text="deixa eu calcular"),
+            SimpleNamespace(type="tool_use", id="toolu_1", name="calc", input={"x": 4}),
+        ],
+        usage=SimpleNamespace(input_tokens=9, output_tokens=4),
+        stop_reason="tool_use",
+    )
+    adapter._client = SimpleNamespace(
+        messages=SimpleNamespace(create=AsyncMock(return_value=fake_response))
+    )
+    result = await adapter.complete("claude-sonnet-4-5", TOOL_PARAMS)
+    assert result.finish_reason == "tool_calls"  # tool_use -> tool_calls
+    assert result.text == "deixa eu calcular"
+    assert result.tool_calls is not None
+    [tc] = result.tool_calls
+    assert tc.id == "toolu_1"
+    assert tc.function.name == "calc"
+    # input dict -> string JSON (formato uniforme)
+    assert tc.function.arguments == '{"x": 4}'

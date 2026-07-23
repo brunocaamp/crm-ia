@@ -25,7 +25,7 @@ from ai.gateway.adapters.base import (
     TextDelta,
     estimate_tokens,
 )
-from ai.gateway.schemas import FinishReason
+from ai.gateway.schemas import ChatMessage, FinishReason, FunctionCall, NamedToolChoice, ToolCall
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
 
@@ -33,6 +33,7 @@ _FINISH_REASON_MAP: dict[str, FinishReason] = {
     "stop": "stop",
     "length": "length",
     "content_filter": "content_filter",
+    "tool_calls": "tool_calls",
 }
 
 
@@ -58,6 +59,38 @@ def _finish_reason(raw: str | None) -> FinishReason:
     return _FINISH_REASON_MAP.get(raw or "stop", "stop")
 
 
+def _serialize_message(m: ChatMessage) -> dict:
+    """Mensagem do gateway → payload OpenAI. Preserva tool_calls (assistant) e
+    tool_call_id (tool); content ausente vira None explicito (aceito quando ha
+    tool_calls)."""
+    msg: dict = {"role": m.role}
+    if m.content is not None or not m.tool_calls:
+        msg["content"] = m.content
+    if m.tool_calls:
+        msg["tool_calls"] = [tc.model_dump() for tc in m.tool_calls]
+    if m.tool_call_id is not None:
+        msg["tool_call_id"] = m.tool_call_id
+    return msg
+
+
+def _tool_choice_payload(choice: object) -> object:
+    return choice.model_dump() if isinstance(choice, NamedToolChoice) else choice
+
+
+def _parse_tool_calls(message: object) -> tuple[ToolCall, ...] | None:
+    """Resposta do SDK OpenAI → tuple uniforme de ToolCall (ou None)."""
+    raw = getattr(message, "tool_calls", None)
+    if not raw:
+        return None
+    return tuple(
+        ToolCall(
+            id=tc.id,
+            function=FunctionCall(name=tc.function.name, arguments=tc.function.arguments),
+        )
+        for tc in raw
+    )
+
+
 class OpenAICompatAdapter:
     def __init__(
         self,
@@ -80,7 +113,7 @@ class OpenAICompatAdapter:
     def _request_kwargs(self, model: str, params: ChatParams) -> dict:
         kwargs: dict = {
             "model": model,
-            "messages": [{"role": m.role, "content": m.content} for m in params.messages],
+            "messages": [_serialize_message(m) for m in params.messages],
         }
         if params.max_tokens is not None:
             kwargs["max_tokens"] = params.max_tokens
@@ -90,6 +123,10 @@ class OpenAICompatAdapter:
             kwargs["top_p"] = params.top_p
         if params.stop is not None:
             kwargs["stop"] = params.stop
+        if params.tools is not None:
+            kwargs["tools"] = [t.model_dump() for t in params.tools]
+        if params.tool_choice is not None:
+            kwargs["tool_choice"] = _tool_choice_payload(params.tool_choice)
         return kwargs
 
     async def complete(self, model: str, params: ChatParams) -> CompletionResult:
@@ -101,12 +138,13 @@ class OpenAICompatAdapter:
             raise _map_error(self.provider, error) from None
         choice = response.choices[0]
         text = choice.message.content or ""
+        tool_calls = _parse_tool_calls(choice.message)
         usage = response.usage
         if usage is not None:
             prompt_tokens, completion_tokens = usage.prompt_tokens, usage.completion_tokens
             estimated = False
         else:
-            prompt_tokens = sum(estimate_tokens(m.content) for m in params.messages)
+            prompt_tokens = sum(estimate_tokens(m.content or "") for m in params.messages)
             completion_tokens = estimate_tokens(text)
             estimated = True
         return CompletionResult(
@@ -115,6 +153,7 @@ class OpenAICompatAdapter:
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
             usage_estimated=estimated,
+            tool_calls=tool_calls,
         )
 
     async def embed(self, model: str, inputs: list[str]) -> EmbeddingResult:
@@ -164,7 +203,7 @@ class OpenAICompatAdapter:
             raise _map_error(self.provider, error) from None
 
         if prompt_tokens is None or completion_tokens is None:
-            prompt_tokens = sum(estimate_tokens(m.content) for m in params.messages)
+            prompt_tokens = sum(estimate_tokens(m.content or "") for m in params.messages)
             completion_tokens = estimate_tokens("".join(collected))
             estimated = True
         else:

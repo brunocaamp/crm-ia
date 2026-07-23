@@ -98,6 +98,8 @@ def _params(request: ChatCompletionRequest) -> ChatParams:
         temperature=request.temperature,
         top_p=request.top_p,
         stop=request.stop,
+        tools=request.tools,
+        tool_choice=request.tool_choice,
     )
 
 
@@ -201,6 +203,9 @@ class GatewayService:
                     cost_micro=cost_micro,
                     finish_reason=result.finish_reason,
                 )
+                tool_calls = list(result.tool_calls) if result.tool_calls else None
+                # Assistant que so chama tools nao carrega texto (content=None).
+                content = result.text or None if tool_calls else result.text
                 return ChatCompletion(
                     id=_completion_id(),
                     created=int(time.time()),
@@ -208,7 +213,9 @@ class GatewayService:
                     provider=spec.provider,
                     choices=[
                         Choice(
-                            message=ChatMessage(role="assistant", content=result.text),
+                            message=ChatMessage(
+                                role="assistant", content=content, tool_calls=tool_calls
+                            ),
                             finish_reason=result.finish_reason,
                         )
                     ],

@@ -6,9 +6,10 @@ import fakeredis.aioredis
 from fastapi.testclient import TestClient
 
 from ai.config import MICRO_USD, Settings
-from ai.gateway.adapters.base import ProviderAdapter, ProviderUnavailable
+from ai.gateway.adapters.base import CompletionResult, ProviderAdapter, ProviderUnavailable
 from ai.gateway.breaker import CircuitBreaker
 from ai.gateway.costs import CostTracker, current_month
+from ai.gateway.schemas import FunctionCall, ToolCall
 from ai.gateway.service import GatewayService
 from ai.main import create_app
 from tests.gateway.fakes import FAKE_KEY, TENANT, FakeAdapter, make_settings
@@ -214,6 +215,47 @@ def test_error_responses_never_leak_key_material() -> None:
     response = client.post("/v1/chat/completions", json=BODY, headers=HEADERS)
     assert FAKE_KEY not in response.text
     assert "sk-test" not in response.text
+
+
+_TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "calc",
+            "description": "calcula",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    }
+]
+
+
+def test_stream_with_tools_is_400() -> None:
+    client, _ = make_client({"anthropic": FakeAdapter("anthropic")})
+    body = {**BODY, "stream": True, "tools": _TOOLS}
+    response = client.post("/v1/chat/completions", json=body, headers=HEADERS)
+    assert response.status_code == 400
+    assert response.json()["error"]["code"] == "tools_streaming_unsupported"
+
+
+def test_completion_with_tool_calls_shape() -> None:
+    # FakeAdapter scriptado devolve uma tool_call — a resposta deve expor
+    # tool_calls + finish_reason "tool_calls" e content ausente.
+    tool_call = CompletionResult(
+        text="",
+        finish_reason="tool_calls",
+        prompt_tokens=10,
+        completion_tokens=5,
+        tool_calls=(ToolCall(id="call_1", function=FunctionCall(name="calc", arguments="{}")),),
+    )
+    adapter = FakeAdapter("anthropic", script=[tool_call])
+    client, _ = make_client({"anthropic": adapter})
+    body = {**BODY, "tools": _TOOLS, "tool_choice": "required"}
+    response = client.post("/v1/chat/completions", json=body, headers=HEADERS)
+    assert response.status_code == 200
+    choice = response.json()["choices"][0]
+    assert choice["finish_reason"] == "tool_calls"
+    assert "content" not in choice["message"]  # exclude_none
+    assert choice["message"]["tool_calls"][0]["function"]["name"] == "calc"
 
 
 def test_models_endpoint_reports_availability() -> None:

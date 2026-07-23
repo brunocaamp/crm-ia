@@ -6,6 +6,7 @@ obrigatorio (default proprio), stop vira stop_sequences, usage e
 input/output_tokens e o stream tem eventos proprios.
 """
 
+import json
 from collections.abc import AsyncIterator
 
 import anthropic
@@ -22,7 +23,15 @@ from ai.gateway.adapters.base import (
     StreamEnd,
     TextDelta,
 )
-from ai.gateway.schemas import FinishReason
+from ai.gateway.schemas import (
+    ChatMessage,
+    FinishReason,
+    FunctionCall,
+    NamedToolChoice,
+    ToolCall,
+    ToolChoice,
+    ToolDef,
+)
 
 _DEFAULT_TIMEOUT_SECONDS = 120.0
 # Anthropic exige max_tokens; quando o chamador nao manda, usamos um teto
@@ -34,7 +43,91 @@ _STOP_REASON_MAP: dict[str, FinishReason] = {
     "stop_sequence": "stop",
     "max_tokens": "length",
     "refusal": "content_filter",
+    "tool_use": "tool_calls",
 }
+
+
+def _safe_json_loads(raw: str) -> dict:
+    # O gateway e o UNICO produtor destes arguments (sempre JSON valido); o
+    # fallback e defensivo para nunca quebrar a montagem do historico.
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _map_tool_choice(choice: ToolChoice) -> dict | None:
+    """OpenAI-style → Anthropic. "none" retorna None (o caller nao envia tools)."""
+    if isinstance(choice, NamedToolChoice):
+        return {"type": "tool", "name": choice.function["name"]}
+    if choice == "auto":
+        return {"type": "auto"}
+    if choice == "required":
+        return {"type": "any"}
+    return None  # "none"
+
+
+def _tools_payload(tools: list[ToolDef]) -> list[dict]:
+    return [
+        {
+            "name": t.function.name,
+            "description": t.function.description,
+            "input_schema": t.function.parameters,
+        }
+        for t in tools
+    ]
+
+
+def _build_conversation(messages: list[ChatMessage]) -> list[dict]:
+    """Historico OpenAI-style → mensagens Anthropic.
+
+    Regra dura da API: todo bloco tool_use de um turno assistant exige os
+    tool_result correspondentes na PROXIMA mensagem user, e resultados de
+    varias tools do mesmo turno vao TODOS na mesma mensagem user. Por isso
+    mensagens role="tool" consecutivas sao coalescidas num unico user.
+    """
+    conversation: list[dict] = []
+    pending_results: list[dict] = []
+
+    def flush_results() -> None:
+        nonlocal pending_results
+        if pending_results:
+            conversation.append({"role": "user", "content": pending_results})
+            pending_results = []
+
+    for m in messages:
+        if m.role == "system":
+            continue
+        if m.role == "tool":
+            pending_results.append(
+                {
+                    "type": "tool_result",
+                    "tool_use_id": m.tool_call_id,
+                    "content": m.content or "",
+                }
+            )
+            continue
+        flush_results()
+        if m.role == "assistant" and m.tool_calls:
+            blocks: list[dict] = []
+            if m.content:
+                blocks.append({"type": "text", "text": m.content})
+            blocks.extend(
+                {
+                    "type": "tool_use",
+                    "id": tc.id,
+                    "name": tc.function.name,
+                    "input": _safe_json_loads(tc.function.arguments),
+                }
+                for tc in m.tool_calls
+            )
+            conversation.append({"role": "assistant", "content": blocks})
+        else:
+            conversation.append({"role": m.role, "content": m.content or ""})
+
+    flush_results()
+    return conversation
 
 
 def _map_error(provider: str, error: Exception) -> ProviderError:
@@ -74,13 +167,10 @@ class AnthropicAdapter:
         self._client = AsyncAnthropic(**kwargs)
 
     def _request_kwargs(self, model: str, params: ChatParams) -> dict:
-        system_parts = [m.content for m in params.messages if m.role == "system"]
-        conversation = [
-            {"role": m.role, "content": m.content} for m in params.messages if m.role != "system"
-        ]
+        system_parts = [m.content for m in params.messages if m.role == "system" and m.content]
         kwargs: dict = {
             "model": model,
-            "messages": conversation,
+            "messages": _build_conversation(params.messages),
             "max_tokens": params.max_tokens or _DEFAULT_MAX_TOKENS,
         }
         if system_parts:
@@ -94,6 +184,13 @@ class AnthropicAdapter:
             kwargs["stop_sequences"] = (
                 [params.stop] if isinstance(params.stop, str) else params.stop
             )
+        # tool_choice "none" → nao envia tools (nao dependemos de {"type":"none"}).
+        if params.tools is not None and params.tool_choice != "none":
+            kwargs["tools"] = _tools_payload(params.tools)
+            if params.tool_choice is not None:
+                mapped = _map_tool_choice(params.tool_choice)
+                if mapped is not None:
+                    kwargs["tool_choice"] = mapped
         return kwargs
 
     async def complete(self, model: str, params: ChatParams) -> CompletionResult:
@@ -102,11 +199,20 @@ class AnthropicAdapter:
         except Exception as error:
             raise _map_error(self.provider, error) from None
         text = "".join(block.text for block in response.content if block.type == "text")
+        tool_calls = tuple(
+            ToolCall(
+                id=block.id,
+                function=FunctionCall(name=block.name, arguments=json.dumps(block.input)),
+            )
+            for block in response.content
+            if block.type == "tool_use"
+        )
         return CompletionResult(
             text=text,
             finish_reason=_finish_reason(response.stop_reason),
             prompt_tokens=response.usage.input_tokens,
             completion_tokens=response.usage.output_tokens,
+            tool_calls=tool_calls or None,
         )
 
     async def stream(self, model: str, params: ChatParams) -> AsyncIterator[TextDelta | StreamEnd]:

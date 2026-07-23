@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from typing import Literal, Protocol, runtime_checkable
 
-from ai.gateway.schemas import ChatMessage, FinishReason
+from ai.gateway.schemas import ChatMessage, FinishReason, ToolCall, ToolChoice, ToolDef
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,9 @@ class ChatParams:
     temperature: float | None
     top_p: float | None
     stop: str | list[str] | None
+    # Function calling (F1-T4): None mantem o comportamento texto-puro (F1-T1).
+    tools: list[ToolDef] | None = None
+    tool_choice: ToolChoice | None = None
 
 
 @dataclass(frozen=True)
@@ -33,6 +36,9 @@ class CompletionResult:
     # True quando o provedor nao devolveu usage e os tokens sao estimativa
     # local (chars/4) — o custo derivado e aproximado, nunca zero.
     usage_estimated: bool = False
+    # Chamadas de ferramenta pedidas pelo modelo (formato uniforme); None
+    # quando o modelo respondeu texto normal.
+    tool_calls: tuple[ToolCall, ...] | None = None
 
 
 @dataclass(frozen=True)

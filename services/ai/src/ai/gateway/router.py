@@ -111,6 +111,15 @@ async def chat_completions(
 ) -> JSONResponse | StreamingResponse:
     if not x_tenant_id:
         return _missing_tenant()
+    if body.stream and body.tools:
+        # Function calling em streaming fica fora do escopo (F1-T4): agentes
+        # usam o caminho nao-stream. Barrar explicito evita SSE meia-boca.
+        return _error(
+            400,
+            message="streaming com tools nao e suportado; use stream=false",
+            error_type="invalid_request_error",
+            code="tools_streaming_unsupported",
+        )
     ctx = RequestContext(tenant_id=x_tenant_id, project_id=x_project_id, session_id=x_session_id)
     gateway = _gateway(request)
 

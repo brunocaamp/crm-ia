@@ -37,7 +37,10 @@ def make_settings(
 
 
 class FakeAdapter:
-    """Adapter controlavel: responde texto fixo ou falha com o erro dado."""
+    """Adapter controlavel: responde texto fixo, falha com o erro dado, ou
+    reproduz um `script` de respostas em sequencia (F1-T4, p/ scriptar turnos
+    de agente com tool_calls). Esgotado o script, repete o ultimo item — assim
+    um loop infinito e testavel sem script gigante."""
 
     def __init__(
         self,
@@ -47,6 +50,7 @@ class FakeAdapter:
         fail_with: ProviderError | None = None,
         prompt_tokens: int = 100,
         completion_tokens: int = 50,
+        script: list[CompletionResult | ProviderError] | None = None,
     ) -> None:
         self.provider = provider
         self.text = text
@@ -56,10 +60,22 @@ class FakeAdapter:
         self.calls = 0
         # ultimo ID remoto recebido — prova qual rota/traducao foi usada
         self.last_model: str | None = None
+        self._script = list(script) if script is not None else None
+        self._last_item: CompletionResult | ProviderError | None = None
+        # historico de ChatParams recebidos — prova de tools/round-trip do loop
+        self.params_history: list[ChatParams] = []
 
     async def complete(self, model: str, params: ChatParams) -> CompletionResult:
         self.calls += 1
         self.last_model = model
+        self.params_history.append(params)
+        if self._script is not None:
+            item = self._script.pop(0) if self._script else self._last_item
+            self._last_item = item
+            if isinstance(item, ProviderError):
+                raise item
+            assert item is not None  # script vazio sem item previo e erro de teste
+            return item
         if self.fail_with is not None:
             raise self.fail_with
         return CompletionResult(

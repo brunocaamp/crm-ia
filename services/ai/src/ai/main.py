@@ -6,6 +6,9 @@ import redis.asyncio as redis
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 
+from ai.agents.executor import AgentExecutor
+from ai.agents.registry import AgentRegistry, default_registry
+from ai.agents.router import router as agents_router
 from ai.config import Settings, load_settings
 from ai.gateway.breaker import CircuitBreaker
 from ai.gateway.costs import CostTracker
@@ -22,9 +25,11 @@ def create_app(
     settings: Settings | None = None,
     redis_client: redis.Redis | None = None,
     gateway: GatewayService | None = None,
+    agent_registry: AgentRegistry | None = None,
 ) -> FastAPI:
     """Factory do app (F1-T1). Parametros opcionais permitem injetar fakes
-    nos testes (fakeredis, adapters mockados) sem tocar em env global."""
+    nos testes (fakeredis, adapters mockados, registro de agentes) sem tocar
+    em env global."""
     resolved_settings = settings or load_settings()
 
     @asynccontextmanager
@@ -49,6 +54,9 @@ def create_app(
         costs,
         resolved_settings,
     )
+    # Agentes (F1-T4) executam sobre o gateway ja resolvido (in-process).
+    app.state.agent_registry = agent_registry or default_registry()
+    app.state.agent_executor = AgentExecutor(app.state.gateway)
 
     @app.get("/health")
     def health(response: Response) -> dict[str, str]:
@@ -70,6 +78,7 @@ def create_app(
         return JSONResponse(content={"status": "ok"})
 
     app.include_router(gateway_router)
+    app.include_router(agents_router)
     return app
 
 
