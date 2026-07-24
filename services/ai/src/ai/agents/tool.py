@@ -37,13 +37,18 @@ class Tool:
     description: str
     params_model: type[BaseModel]
     handler: ToolHandler
+    # Schema JSON explicito dos parametros. Usado quando o schema NAO vem de um
+    # modelo Pydantic local — ex.: tool MCP externa, cujo `inputSchema` e dado do
+    # server (F1-T5). Se None, deriva de `params_model.model_json_schema()`.
+    parameters_schema: dict[str, Any] | None = None
 
     def to_tool_def(self) -> ToolDef:
+        parameters = self.parameters_schema or self.params_model.model_json_schema()
         return ToolDef(
             function=FunctionDef(
                 name=self.name,
                 description=self.description,
-                parameters=self.params_model.model_json_schema(),
+                parameters=parameters,
             )
         )
 

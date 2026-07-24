@@ -14,6 +14,10 @@ from ai.gateway.breaker import CircuitBreaker
 from ai.gateway.costs import CostTracker
 from ai.gateway.router import router as gateway_router
 from ai.gateway.service import GatewayService, build_adapters
+from ai.mcp.host import McpHost
+from ai.mcp.router import router as mcp_router
+from ai.mcp.tokens import TokenStore
+from ai.mcp.transport import build_http_client
 from ai.redis_client import build_redis
 from ai.tracing import current_trace_id, setup_logging, setup_tracing
 
@@ -26,16 +30,20 @@ def create_app(
     redis_client: redis.Redis | None = None,
     gateway: GatewayService | None = None,
     agent_registry: AgentRegistry | None = None,
+    mcp_host: McpHost | None = None,
 ) -> FastAPI:
     """Factory do app (F1-T1). Parametros opcionais permitem injetar fakes
-    nos testes (fakeredis, adapters mockados, registro de agentes) sem tocar
-    em env global."""
+    nos testes (fakeredis, adapters mockados, registro de agentes, MCP host com
+    httpx.MockTransport) sem tocar em env global."""
     resolved_settings = settings or load_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         yield
         await app.state.redis.aclose()
+        # httpx do MCP: so fechamos o que ESTE app criou (nao o injetado em teste).
+        if app.state.mcp_http is not None:
+            await app.state.mcp_http.aclose()
 
     app = FastAPI(title="crm-ia AI service", lifespan=lifespan)
     # tracing primeiro: registra o TracerProvider real (com o resource
@@ -58,6 +66,23 @@ def create_app(
     app.state.agent_registry = agent_registry or default_registry()
     app.state.agent_executor = AgentExecutor(app.state.gateway)
 
+    # MCP Host (F1-T5): cliente OAuth de servers MCP externos, escopado por
+    # tenant. Se injetado (teste), usamos o httpx do teste e nao criamos/fechamos
+    # nenhum client aqui; senao, este app possui e fecha o seu httpx no lifespan.
+    if mcp_host is not None:
+        app.state.mcp_host = mcp_host
+        app.state.mcp_http = None
+    else:
+        # cliente sem persistencia de cookies (isolamento cross-tenant no jar).
+        mcp_http = build_http_client()
+        app.state.mcp_http = mcp_http
+        app.state.mcp_host = McpHost(
+            catalog=resolved_settings.mcp_servers,
+            token_store=TokenStore(client),
+            http=mcp_http,
+            redirect_uri=resolved_settings.mcp_redirect_uri,
+        )
+
     @app.get("/health")
     def health(response: Response) -> dict[str, str]:
         # X-Trace-Id no header de resposta: e o que apps/api compara com a sua
@@ -79,6 +104,7 @@ def create_app(
 
     app.include_router(gateway_router)
     app.include_router(agents_router)
+    app.include_router(mcp_router)
     return app
 
 

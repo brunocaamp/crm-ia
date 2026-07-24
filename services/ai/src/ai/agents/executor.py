@@ -23,7 +23,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ValidationError
 
-from ai.agents.definition import FINISH_TOOL_NAME, AgentDefinition, AgentLimits
+from ai.agents.definition import _MAX_TOOLS, FINISH_TOOL_NAME, AgentDefinition, AgentLimits
 from ai.agents.schemas import AgentRunResponse, AgentUsage, RunStatus, StopReason
 from ai.agents.telemetry import observe_agent_run, observe_iteration, observe_tool
 from ai.agents.tool import Tool, ToolError, format_tool_error, summarize_validation_error
@@ -60,6 +60,22 @@ _FINISH_DESCRIPTION = (
 _FINISH_RETRY_HINT = "corrija os campos conforme o schema de saida e chame 'finish' de novo"
 
 
+def _combine_tools(base: tuple[Tool, ...], extra: tuple[Tool, ...]) -> tuple[Tool, ...]:
+    """Junta tools do agente + de runtime. Invariante (nao guardrail): total em
+    1..10, sem nomes duplicados, e nenhum colidindo com a tool reservada 'finish'."""
+    combined = (*base, *extra)
+    if not 1 <= len(combined) <= _MAX_TOOLS:
+        raise ValueError(
+            f"total de ferramentas precisa estar em 1..{_MAX_TOOLS} (tem {len(combined)})"
+        )
+    names = [t.name for t in combined]
+    if len(set(names)) != len(names):
+        raise ValueError("nomes de ferramentas duplicados (agente + extra_tools)")
+    if FINISH_TOOL_NAME in names:
+        raise ValueError(f"{FINISH_TOOL_NAME!r} e um nome reservado de ferramenta")
+    return combined
+
+
 class _RunUsage:
     """Acumulador do usage visto pelo run (o charge real ja ocorreu no gateway,
     no Redis — aqui somamos so o que voltou em cada resposta)."""
@@ -87,6 +103,7 @@ class AgentExecutor:
         *,
         tenant_id: str,
         project_id: str | None = None,
+        extra_tools: tuple[Tool, ...] = (),
     ) -> AgentRunResponse:
         run_id = f"run-{uuid4().hex}"
         # session_id = run_id: os cost caps de sessao do gateway viram um
@@ -96,6 +113,10 @@ class AgentExecutor:
         usage = _RunUsage()
         parse_retries = 0
 
+        # Tools do agente + tools de runtime (ex.: MCP do tenant, F1-T5). O teto
+        # de 1..10 e um INVARIANTE de construcao (como AgentDefinition.__post_init__),
+        # nao um guardrail de runtime — caller que compoe extra_tools respeita.
+        all_tools = _combine_tools(agent.tools, extra_tools)
         finish_def = ToolDef(
             function=FunctionDef(
                 name=FINISH_TOOL_NAME,
@@ -103,8 +124,8 @@ class AgentExecutor:
                 parameters=agent.output_schema.model_json_schema(),
             )
         )
-        tool_defs = [finish_def, *(t.to_tool_def() for t in agent.tools)]
-        tools_by_name: dict[str, Tool] = {t.name: t for t in agent.tools}
+        tool_defs = [finish_def, *(t.to_tool_def() for t in all_tools)]
+        tools_by_name: dict[str, Tool] = {t.name: t for t in all_tools}
 
         history: list[ChatMessage] = [
             ChatMessage(role="system", content=agent.system_prompt + _FRAMEWORK_SYSTEM_SUFFIX),

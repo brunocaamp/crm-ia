@@ -7,7 +7,9 @@ contadores atomicos no Redis sem drift de float.
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+
+from ai.mcp.catalog import McpServerConfig, load_catalog
 
 MICRO_USD = 1_000_000
 
@@ -62,6 +64,10 @@ class Settings:
     redis_url: str
     # {tenantId: {tier: [model, ...]}} — override da cadeia de roteamento
     tenant_tier_overrides: dict[str, dict[str, list[str]]]
+    # Catalogo estatico de servers MCP (F1-T5). Default vazio = feature desligada.
+    mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
+    # redirect_uri fixo do fluxo OAuth do MCP (o AS redireciona pra ca no callback).
+    mcp_redirect_uri: str | None = None
 
 
 def _usd_env_to_micro(env_name: str, default_usd: str) -> int:
@@ -95,4 +101,6 @@ def load_settings() -> Settings:
         tenant_monthly_cap_micro_usd=_usd_env_to_micro("AI_COST_CAP_TENANT_MONTHLY_USD", "25.00"),
         redis_url=os.environ.get("REDIS_URL") or "redis://localhost:6379",
         tenant_tier_overrides=_parse_tier_overrides(os.environ.get("AI_TENANT_TIER_OVERRIDES")),
+        mcp_servers=load_catalog(os.environ.get("AI_MCP_SERVERS")),
+        mcp_redirect_uri=os.environ.get("AI_MCP_REDIRECT_URI") or None,
     )
