@@ -34,6 +34,22 @@ export class ProjectsService {
     );
   }
 
+  // Leitura pontual (F1-T6: usado pela tool MCP get_project). Mesmo filtro
+  // duplo tenantId+id das mutacoes — RLS e a segunda camada, nao a unica.
+  async findOne(id: string) {
+    const tenantId = this.tenantId;
+    const [row] = await this.tenantDb.withTenant(tenantId, (tx) =>
+      tx
+        .select()
+        .from(projects)
+        .where(and(eq(projects.id, id), eq(projects.tenantId, tenantId))),
+    );
+    if (!row) {
+      throw new NotFoundException('Projeto nao encontrado');
+    }
+    return row;
+  }
+
   async create(dto: CreateProjectDto) {
     const tenantId = this.tenantId;
     const created = await this.tenantDb.withTenant(tenantId, async (tx) => {

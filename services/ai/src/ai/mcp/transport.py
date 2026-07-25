@@ -33,8 +33,18 @@ class _CookieStrippingTransport(httpx.AsyncBaseTransport):
 
 
 def build_http_client(
-    *, timeout: float = 30.0, transport: httpx.AsyncBaseTransport | None = None
+    *,
+    timeout: float = 30.0,
+    transport: httpx.AsyncBaseTransport | None = None,
+    mounts: dict[str, httpx.AsyncBaseTransport] | None = None,
 ) -> httpx.AsyncClient:
-    """Cliente httpx que NUNCA persiste cookies. `transport` injetavel p/ testes."""
+    """Cliente httpx que NUNCA persiste cookies. `transport` injetavel p/ testes.
+
+    `mounts` (F1-T6): roteia prefixos de URL especificos para outro transporte
+    — usado para montar os servers MCP de 1a parte via `httpx.ASGITransport`
+    (loopback em memoria, nunca sai por um socket real) enquanto o resto do
+    trafego (servers MCP de terceiro genuinos) continua indo pela rede."""
     inner = transport or httpx.AsyncHTTPTransport()
-    return httpx.AsyncClient(timeout=timeout, transport=_CookieStrippingTransport(inner))
+    return httpx.AsyncClient(
+        timeout=timeout, transport=_CookieStrippingTransport(inner), mounts=mounts
+    )

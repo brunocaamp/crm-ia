@@ -13,6 +13,7 @@ import { DbModule } from './db/db.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { FoldersModule } from './folders/folders.module';
 import { HealthModule } from './health/health.module';
+import { InternalModule } from './internal/internal.module';
 import { LoggerModule } from './logger/logger.module';
 import { MemoryModule } from './memory/memory.module';
 import { ProjectsModule } from './projects/projects.module';
@@ -32,6 +33,7 @@ import { TenantsModule } from './tenants/tenants.module';
     HealthModule,
     AiClientModule,
     DiagnosticsModule,
+    InternalModule,
   ],
   controllers: [AppController],
   providers: [

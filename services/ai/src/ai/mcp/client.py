@@ -76,10 +76,21 @@ def _text_content(result: dict[str, Any]) -> str:
 
 
 class McpClient:
-    def __init__(self, http: httpx.AsyncClient, url: str, access_token: str) -> None:
+    def __init__(
+        self,
+        http: httpx.AsyncClient,
+        url: str,
+        access_token: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> None:
         self._http = http
         self._url = url
         self._token = access_token
+        # So preenchido pelo McpHost para servers auth_mode="static" (F1-T6) —
+        # servers OAuth de terceiros NUNCA recebem isto (evita vazar o UUID do
+        # tenant p/ fora da nossa fronteira de confianca).
+        self._tenant_id = tenant_id
         self._session_id: str | None = None
         self._protocol_version = _PROTOCOL_VERSION
         self._id = 0
@@ -99,6 +110,8 @@ class McpClient:
             headers["Mcp-Session-Id"] = self._session_id
         if self._initialized:
             headers["MCP-Protocol-Version"] = self._protocol_version
+        if self._tenant_id:
+            headers["X-Tenant-Id"] = self._tenant_id
         return headers
 
     async def _post(self, payload: dict[str, Any]) -> httpx.Response:

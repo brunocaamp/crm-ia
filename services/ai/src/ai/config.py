@@ -7,6 +7,7 @@ contadores atomicos no Redis sem drift de float.
 
 import json
 import os
+import secrets
 from dataclasses import dataclass, field
 
 from ai.mcp.catalog import McpServerConfig, load_catalog
@@ -64,10 +65,25 @@ class Settings:
     redis_url: str
     # {tenantId: {tier: [model, ...]}} — override da cadeia de roteamento
     tenant_tier_overrides: dict[str, dict[str, list[str]]]
-    # Catalogo estatico de servers MCP (F1-T5). Default vazio = feature desligada.
+    # Catalogo estatico de servers MCP de terceiro (F1-T5). Default vazio =
+    # feature desligada.
     mcp_servers: dict[str, McpServerConfig] = field(default_factory=dict)
     # redirect_uri fixo do fluxo OAuth do MCP (o AS redireciona pra ca no callback).
     mcp_redirect_uri: str | None = None
+    # --- Servers MCP de 1a parte (F1-T6): CRM interno + Meta + Runrun.it ---
+    # URL base do apps/api, consumida pelo server MCP do CRM (services/ai NAO
+    # acessa Postgres direto — so via HTTP no endpoint interno do apps/api).
+    api_base_url: str = "http://localhost:3000"
+    # Segredo compartilhado com o InternalServiceGuard do apps/api (cruza rede
+    # de verdade — sem default seguro; None = as chamadas ao CRM falham
+    # fechado com HTTP 401 do apps/api, nunca abrem por omissao).
+    internal_service_token: str | None = None
+    # Bearer do salto McpHost -> nosso app interno (ASGI, nunca sai por um
+    # socket real) — pode ter default gerado no processo, pois nunca cruza
+    # rede de verdade.
+    internal_mcp_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
+    # TTL do cache Redis de respostas do Meta/Runrun.it (reduz chamada repetida).
+    mcp_cache_ttl_seconds: int = 300
 
 
 def _usd_env_to_micro(env_name: str, default_usd: str) -> int:
@@ -103,4 +119,8 @@ def load_settings() -> Settings:
         tenant_tier_overrides=_parse_tier_overrides(os.environ.get("AI_TENANT_TIER_OVERRIDES")),
         mcp_servers=load_catalog(os.environ.get("AI_MCP_SERVERS")),
         mcp_redirect_uri=os.environ.get("AI_MCP_REDIRECT_URI") or None,
+        api_base_url=os.environ.get("API_BASE_URL") or "http://localhost:3000",
+        internal_service_token=os.environ.get("INTERNAL_SERVICE_TOKEN") or None,
+        internal_mcp_token=os.environ.get("AI_INTERNAL_MCP_TOKEN") or secrets.token_urlsafe(32),
+        mcp_cache_ttl_seconds=int(os.environ.get("AI_MCP_CACHE_TTL_SECONDS") or "300"),
     )

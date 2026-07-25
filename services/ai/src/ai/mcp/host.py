@@ -80,6 +80,11 @@ class McpHost:
         if not tenant_id:
             raise McpOAuthError("tenant ausente: autorizacao MCP exige tenant")
         server = self._server(server_id)
+        if server.auth_mode == "static":
+            raise McpOAuthError(
+                f"server '{server_id}' usa credencial estatica — nao ha fluxo de "
+                "autorizacao interativo"
+            )
         if not self._redirect_uri:
             raise McpOAuthError("AI_MCP_REDIRECT_URI nao configurado")
         meta = await discover(server, self._http)
@@ -120,7 +125,14 @@ class McpHost:
         return flow.tenant_id, flow.server_id
 
     async def is_authorized(self, *, tenant_id: str, server_id: str) -> bool:
-        """Ha token gravado p/ o par (tenant, server)? (nao checa validade)."""
+        """Ha token gravado p/ o par (tenant, server)? (nao checa validade).
+
+        Servers `auth_mode="static"` (F1-T6) sempre "autorizados": o bearer e
+        fixo por config, nao ha estado por-tenant a checar aqui (o escopo por
+        tenant e feito via header X-Tenant-Id, nao via token)."""
+        server = self._server(server_id)
+        if server.auth_mode == "static":
+            return True
         return (await self._store.get_token(tenant_id, server_id)) is not None
 
     async def deauthorize(self, *, tenant_id: str, server_id: str) -> None:
@@ -131,8 +143,16 @@ class McpHost:
 
     async def get_valid_token(self, *, tenant_id: str, server_id: str) -> str:
         """Access token valido do par (tenant, server) — refresh se expirado.
-        Sem token/refresh falho → McpNotAuthorizedError (pede reautorizacao)."""
+        Sem token/refresh falho → McpNotAuthorizedError (pede reautorizacao).
+
+        Servers `auth_mode="static"` (F1-T6) devolvem o `static_token` direto —
+        sem Redis, sem refresh, sem checagem por tenant (o token e o mesmo p/
+        qualquer tenant; quem escopa por tenant e o header X-Tenant-Id)."""
         server = self._server(server_id)
+        if server.auth_mode == "static":
+            if not server.static_token:
+                raise McpNotAuthorizedError(f"server '{server_id}' estatico sem static_token")
+            return server.static_token
         token = await self._store.get_token(tenant_id, server_id)
         if token is None:
             raise McpNotAuthorizedError(f"tenant sem autorizacao para o server '{server_id}'")
@@ -153,7 +173,11 @@ class McpHost:
     async def _connected_client(self, *, tenant_id: str, server_id: str) -> McpClient:
         server = self._server(server_id)
         access = await self.get_valid_token(tenant_id=tenant_id, server_id=server_id)
-        client = McpClient(self._http, server.url, access)
+        # X-Tenant-Id so vai para servers de primeira parte (auth_mode="static")
+        # — nunca para um server OAuth de terceiro (vazaria o UUID do tenant
+        # para fora da nossa fronteira de confianca).
+        header_tenant = tenant_id if server.auth_mode == "static" else None
+        client = McpClient(self._http, server.url, access, tenant_id=header_tenant)
         await client.initialize()
         return client
 

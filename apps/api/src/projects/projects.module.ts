@@ -9,5 +9,8 @@ import { ProjectsService } from './projects.service';
   imports: [DbModule, BusModule],
   controllers: [ProjectsController],
   providers: [ProjectsService],
+  // Exportado para o InternalModule (F1-T6: server MCP do CRM reaproveita o
+  // service em vez de duplicar query).
+  exports: [ProjectsService],
 })
 export class ProjectsModule {}

@@ -8,5 +8,8 @@ import { FoldersService } from './folders.service';
   imports: [DbModule],
   controllers: [FoldersController],
   providers: [FoldersService],
+  // Exportado para o InternalModule (F1-T6: server MCP do CRM reaproveita o
+  // service em vez de duplicar query).
+  exports: [FoldersService],
 })
 export class FoldersModule {}
