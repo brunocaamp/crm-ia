@@ -4,7 +4,9 @@ import { getAccessToken } from './session';
 
 // URL do NestJS BFF. Server-only (nao NEXT_PUBLIC): o browser nunca fala com a
 // API direto — passa sempre pelo servidor Next (Server Actions/DAL/proxy).
-const API_BASE_URL = process.env.API_BASE_URL ?? 'http://localhost:3000';
+// Exportada para o Route Handler de streaming (F1-T7), que faz fetch cru (nao
+// pode usar apiFetch, que bufferiza o corpo em JSON).
+export const API_BASE_URL = process.env.API_BASE_URL ?? 'http://localhost:3000';
 
 export interface ApiResult<T> {
   ok: boolean;
