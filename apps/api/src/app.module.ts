@@ -9,6 +9,7 @@ import { RolesGuard } from './authz/roles.guard';
 import { ContextModule } from './context/context.module';
 import { TenantContextInterceptor } from './context/tenant-context.interceptor';
 import { ConversationsModule } from './conversations/conversations.module';
+import { DataSourcesModule } from './data-sources/data-sources.module';
 import { DbModule } from './db/db.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
 import { FoldersModule } from './folders/folders.module';
@@ -28,6 +29,7 @@ import { TenantsModule } from './tenants/tenants.module';
     ProjectsModule,
     FoldersModule,
     ConversationsModule,
+    DataSourcesModule,
     MemoryModule,
     TenantsModule,
     HealthModule,

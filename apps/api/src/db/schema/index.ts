@@ -1,4 +1,10 @@
 export { conversations } from './conversations';
+export {
+  dataSourceConnections,
+  dataSourceCredentials,
+  dataSourceProviderEnum,
+  dataSourceStatusEnum,
+} from './data-sources';
 export { folders } from './folders';
 export { EMBEDDING_DIMENSIONS, memories, memoryConsent } from './memory';
 export { memberships } from './memberships';
