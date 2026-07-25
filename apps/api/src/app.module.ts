@@ -12,6 +12,7 @@ import { ConversationsModule } from './conversations/conversations.module';
 import { DataSourcesModule } from './data-sources/data-sources.module';
 import { DbModule } from './db/db.module';
 import { DiagnosticsModule } from './diagnostics/diagnostics.module';
+import { EtlModule } from './etl/etl.module';
 import { FoldersModule } from './folders/folders.module';
 import { HealthModule } from './health/health.module';
 import { InternalModule } from './internal/internal.module';
@@ -30,6 +31,7 @@ import { TenantsModule } from './tenants/tenants.module';
     FoldersModule,
     ConversationsModule,
     DataSourcesModule,
+    EtlModule,
     MemoryModule,
     TenantsModule,
     HealthModule,

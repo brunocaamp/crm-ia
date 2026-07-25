@@ -1,4 +1,8 @@
-import { BadRequestException, ExecutionContext, UnauthorizedException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ExecutionContext,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { Role } from '../authz/role';
 import { InternalServiceGuard } from './internal-service.guard';
 
@@ -6,7 +10,10 @@ function contextWith(headers: Record<string, string | undefined>): {
   context: ExecutionContext;
   request: { internalPrincipal?: unknown };
 } {
-  const request: { header: (name: string) => string | undefined; internalPrincipal?: unknown } = {
+  const request: {
+    header: (name: string) => string | undefined;
+    internalPrincipal?: unknown;
+  } = {
     header: (name: string) => headers[name.toLowerCase()],
   };
   const context = {
@@ -41,7 +48,8 @@ describe('InternalServiceGuard', () => {
     ).toThrow(UnauthorizedException);
     expect(() =>
       guard.canActivate(
-        contextWith({ 'x-internal-token': 'wrong', 'x-tenant-id': 'tenant-1' }).context,
+        contextWith({ 'x-internal-token': 'wrong', 'x-tenant-id': 'tenant-1' })
+          .context,
       ),
     ).toThrow(UnauthorizedException);
   });
@@ -50,7 +58,9 @@ describe('InternalServiceGuard', () => {
     process.env.INTERNAL_SERVICE_TOKEN = 'secret-123';
     const guard = new InternalServiceGuard();
     expect(() =>
-      guard.canActivate(contextWith({ 'x-internal-token': 'secret-123' }).context),
+      guard.canActivate(
+        contextWith({ 'x-internal-token': 'secret-123' }).context,
+      ),
     ).toThrow(BadRequestException);
   });
 

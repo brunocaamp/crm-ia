@@ -8,7 +8,10 @@ import type { Request } from 'express';
 import { Observable } from 'rxjs';
 import { isRole } from '../authz/role';
 import type { AccessTokenPayload } from '../auth/token.service';
-import { TenantContextService, type TenantPrincipal } from './tenant-context.service';
+import {
+  TenantContextService,
+  type TenantPrincipal,
+} from './tenant-context.service';
 
 // Interceptor global. Roda DEPOIS dos guards (req.user ja preenchido pelo
 // JwtAuthGuard) e executa o handler dentro do AsyncLocalStorage, deixando o

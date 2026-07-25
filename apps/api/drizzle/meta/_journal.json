@@ -36,6 +36,20 @@
       "when": 1784512986412,
       "tag": "0004_memory_rag",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1784978124192,
+      "tag": "0005_data_source_connections",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1785005928927,
+      "tag": "0006_etl_metrics_timescale",
+      "breakpoints": true
     }
   ]
 }

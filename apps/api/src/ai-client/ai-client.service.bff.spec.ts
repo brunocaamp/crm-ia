@@ -38,7 +38,14 @@ describe('AiClientService BFF proxies', () => {
       res.end(
         JSON.stringify({
           object: 'list',
-          data: [{ id: 'gpt-4o', object: 'model', providers: ['openai'], available: true }],
+          data: [
+            {
+              id: 'gpt-4o',
+              object: 'model',
+              providers: ['openai'],
+              available: true,
+            },
+          ],
           tiers: { fast: ['gpt-4o-mini'] },
         }),
       );

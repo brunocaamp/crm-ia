@@ -1,4 +1,10 @@
-import { Controller, Get, Param, ParseUUIDPipe, UseGuards } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Param,
+  ParseUUIDPipe,
+  UseGuards,
+} from '@nestjs/common';
 import { Public } from '../authz/public.decorator';
 import { FoldersService } from '../folders/folders.service';
 import { ProjectsService } from '../projects/projects.service';

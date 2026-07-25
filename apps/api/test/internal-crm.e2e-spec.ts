@@ -25,8 +25,12 @@ describe('Internal CRM endpoints (e2e)', () => {
   let projectB: string;
 
   async function cleanup(): Promise<void> {
-    await admin.query(`DELETE FROM projects WHERE name LIKE 'internal-crm-test %'`);
-    await admin.query(`DELETE FROM folders WHERE name LIKE 'internal-crm-test %'`);
+    await admin.query(
+      `DELETE FROM projects WHERE name LIKE 'internal-crm-test %'`,
+    );
+    await admin.query(
+      `DELETE FROM folders WHERE name LIKE 'internal-crm-test %'`,
+    );
     await admin.query(
       `DELETE FROM tenants WHERE slug LIKE 'internal-crm-test-%'`,
     );
@@ -51,7 +55,10 @@ describe('Internal CRM endpoints (e2e)', () => {
        RETURNING id`,
       [tenantA, tenantB],
     );
-    [projectA, projectB] = [seededProjects.rows[0].id, seededProjects.rows[1].id];
+    [projectA, projectB] = [
+      seededProjects.rows[0].id,
+      seededProjects.rows[1].id,
+    ];
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],

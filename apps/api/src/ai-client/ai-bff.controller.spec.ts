@@ -13,29 +13,42 @@ import type {
 describe('AiBffController', () => {
   const models: AiModelsResponse = {
     object: 'list',
-    data: [{ id: 'fast', object: 'model', providers: ['openai'], available: true }],
+    data: [
+      { id: 'fast', object: 'model', providers: ['openai'], available: true },
+    ],
     tiers: { fast: ['gpt-4o-mini'] },
   };
 
+  // Cada dependencia e um jest.fn autonomo (padrao do repo): os asserts usam a
+  // referencia direta, sem acessar o metodo pelo objeto (evita unbound-method).
   function make(tenantId: string, mcp: AiMcpServersResponse) {
+    const listModels = jest.fn(() => Promise.resolve(models));
+    const listMcpServers = jest.fn(() => Promise.resolve(mcp));
     const aiClient = {
-      listModels: jest.fn().mockResolvedValue(models),
-      listMcpServers: jest.fn().mockResolvedValue(mcp),
-    } as unknown as jest.Mocked<AiClientService>;
+      listModels,
+      listMcpServers,
+    } as unknown as AiClientService;
+
+    const getTenantId = jest.fn(() => tenantId);
     const tenantContext = {
-      getTenantId: jest.fn().mockReturnValue(tenantId),
-    } as unknown as jest.Mocked<TenantContextService>;
+      getTenantId,
+    } as unknown as TenantContextService;
+
     return {
       controller: new AiBffController(aiClient, tenantContext),
-      aiClient,
-      tenantContext,
+      listModels,
+      listMcpServers,
+      getTenantId,
     };
   }
 
   it('proxies the model catalog (tenant-agnostic)', async () => {
-    const { controller, aiClient } = make('tenant-a', { object: 'list', data: [] });
+    const { controller, listModels } = make('tenant-a', {
+      object: 'list',
+      data: [],
+    });
     await expect(controller.listModels()).resolves.toBe(models);
-    expect(aiClient.listModels).toHaveBeenCalledTimes(1);
+    expect(listModels).toHaveBeenCalledTimes(1);
   });
 
   it('scopes MCP servers to the tenant from context', async () => {
@@ -43,10 +56,10 @@ describe('AiBffController', () => {
       object: 'list',
       data: [{ id: 'crm', url: 'http://x', scopes: [], authorized: true }],
     };
-    const { controller, aiClient, tenantContext } = make('tenant-a', resp);
+    const { controller, listMcpServers, getTenantId } = make('tenant-a', resp);
     await expect(controller.listMcpServers()).resolves.toBe(resp);
-    expect(tenantContext.getTenantId).toHaveBeenCalledTimes(1);
-    expect(aiClient.listMcpServers).toHaveBeenCalledWith('tenant-a');
+    expect(getTenantId).toHaveBeenCalledTimes(1);
+    expect(listMcpServers).toHaveBeenCalledWith('tenant-a');
   });
 
   it('isolation: each tenant forwards only its own id, never the other', async () => {
@@ -55,9 +68,9 @@ describe('AiBffController', () => {
     const b = make('tenant-b', empty);
     await a.controller.listMcpServers();
     await b.controller.listMcpServers();
-    expect(a.aiClient.listMcpServers).toHaveBeenCalledWith('tenant-a');
-    expect(a.aiClient.listMcpServers).not.toHaveBeenCalledWith('tenant-b');
-    expect(b.aiClient.listMcpServers).toHaveBeenCalledWith('tenant-b');
-    expect(b.aiClient.listMcpServers).not.toHaveBeenCalledWith('tenant-a');
+    expect(a.listMcpServers).toHaveBeenCalledWith('tenant-a');
+    expect(a.listMcpServers).not.toHaveBeenCalledWith('tenant-b');
+    expect(b.listMcpServers).toHaveBeenCalledWith('tenant-b');
+    expect(b.listMcpServers).not.toHaveBeenCalledWith('tenant-a');
   });
 });
