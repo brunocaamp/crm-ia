@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { AdapterCredentialsService } from './adapter-credentials.service';
 import { AdapterRegistry } from './adapter.registry';
 import { EtlHttpClient, EtlHttpError } from './etl-http.client';
 import { EtlJobsService } from './etl-jobs.service';
@@ -26,7 +27,9 @@ function sanitizeReason(error: unknown): string {
   if (
     error instanceof Error &&
     (error.name === 'AdapterNotFoundError' ||
-      error.name === 'InvalidMetricPointError')
+      error.name === 'InvalidMetricPointError' ||
+      error.name === 'MissingCredentialError' ||
+      error.name === 'MetaAdsAdapterError')
   ) {
     // Mensagens nossas, sem conteudo de terceiro — seguras de expor.
     return error.message;
@@ -45,6 +48,7 @@ export class EtlRunnerService {
     private readonly registry: AdapterRegistry,
     private readonly sink: MetricsSinkService,
     private readonly http: EtlHttpClient,
+    private readonly credentials: AdapterCredentialsService,
   ) {}
 
   async run(tenantId: string, jobId: string): Promise<RunOutcome> {
@@ -80,6 +84,10 @@ export class EtlRunnerService {
           granularity: job.granularity,
         },
         http: this.http,
+        // Fechado sobre o tenant DESTE job: o adapter recebe um resolver que so
+        // sabe pedir o token deste tenant. Nao ha argumento de tenant para ele
+        // errar (ou forjar) — o isolamento e estrutural.
+        credentials: this.credentials.forTenant(tenantId),
         logger: this.logger,
       });
 

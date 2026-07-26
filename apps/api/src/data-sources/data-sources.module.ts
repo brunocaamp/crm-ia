@@ -30,6 +30,13 @@ import { TokenCipherService } from './token-cipher.service';
     DataSourceRefreshService,
     RefreshSchedulerService,
   ],
-  exports: [RefreshSchedulerService, DataSourceRefreshService],
+  // DataSourceConnectionsService e exportado para o EtlModule (F2-T3): os
+  // adapters reais precisam do token do cofre. Continua sendo o UNICO dono da
+  // decriptacao — quem importa recebe o token, nunca o ciphertext.
+  exports: [
+    RefreshSchedulerService,
+    DataSourceRefreshService,
+    DataSourceConnectionsService,
+  ],
 })
 export class DataSourcesModule {}

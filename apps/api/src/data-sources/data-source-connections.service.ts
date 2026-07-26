@@ -1,5 +1,5 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq } from 'drizzle-orm';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { and, desc, eq } from 'drizzle-orm';
 import { dataSourceConnections, dataSourceCredentials } from '../db/schema';
 import { TenantDbService } from '../db/tenant-db.service';
 import { TokenCipherService } from './token-cipher.service';
@@ -34,6 +34,8 @@ export interface LoadedForRefresh {
 // ambiente: o chamador e sempre a fonte do tenant. RLS e a segunda camada.
 @Injectable()
 export class DataSourceConnectionsService {
+  private readonly logger = new Logger(DataSourceConnectionsService.name);
+
   constructor(
     private readonly tenantDb: TenantDbService,
     private readonly cipher: TokenCipherService,
@@ -189,6 +191,62 @@ export class DataSourceConnectionsService {
         .select()
         .from(dataSourceCredentials)
         .where(eq(dataSourceCredentials.connectionId, connectionId));
+      if (!cred) {
+        return null;
+      }
+      return {
+        connection,
+        accessToken: this.cipher.decrypt(cred.accessTokenEnc, cred.keyVersion),
+        refreshToken: cred.refreshTokenEnc
+          ? this.cipher.decrypt(cred.refreshTokenEnc, cred.keyVersion)
+          : null,
+      };
+    });
+  }
+
+  // Carrega a conexao ATIVA de um provider + decripta o token (F2-T3). E o que
+  // um adapter de ETL precisa: ele conhece o provider, nao o id da conexao.
+  //
+  // A decriptacao continua com um dono so — este servico. O ETL nunca toca
+  // `dataSourceCredentials` nem o cipher: recebe o token ja em claro por um
+  // canal escopado ao tenant do job (ver AdapterCredentialsService).
+  //
+  // Mais de uma conexao ativa do mesmo provider (dois usuarios do Facebook
+  // conectados, por exemplo): usa a renovada mais recentemente e loga. Mapear
+  // ad account -> conexao exige listar as contas do provedor — follow-up.
+  async loadActiveByProvider(
+    tenantId: string,
+    provider: DataSourceProvider,
+  ): Promise<LoadedForRefresh | null> {
+    return this.tenantDb.withTenant(tenantId, async (tx) => {
+      const active = await tx
+        .select()
+        .from(dataSourceConnections)
+        .where(
+          and(
+            eq(dataSourceConnections.tenantId, tenantId),
+            eq(dataSourceConnections.provider, provider),
+            eq(dataSourceConnections.status, 'active'),
+          ),
+        )
+        .orderBy(
+          desc(dataSourceConnections.lastRefreshedAt),
+          desc(dataSourceConnections.createdAt),
+        );
+      const connection = active[0];
+      if (!connection) {
+        return null;
+      }
+      if (active.length > 1) {
+        this.logger.warn(
+          `tenant ${tenantId} tem ${active.length} conexoes ativas de ${provider} — usando a renovada mais recentemente`,
+        );
+      }
+
+      const [cred] = await tx
+        .select()
+        .from(dataSourceCredentials)
+        .where(eq(dataSourceCredentials.connectionId, connection.id));
       if (!cred) {
         return null;
       }

@@ -18,8 +18,14 @@ import { EtlRunnerService } from '../src/etl/etl-runner.service';
 //
 // O runner e chamado direto e o EtlConsumer e DESLIGADO no modulo de teste: com
 // ele de pe, o worker processaria o mesmo job pelo bus em paralelo e o assert de
-// `status: succeeded` poderia observar `running` (flake que so aparece em CI).
-// O caminho consumer->runner tem cobertura propria no spec unitario.
+// `status: succeeded` poderia observar `running`. O caminho consumer->runner tem
+// cobertura propria no spec unitario.
+//
+// Desligar o consumer DESTE app nao basta: os outros arquivos e2e sobem o
+// AppModule inteiro, e o consumer deles compartilha o grupo `etl-worker` no
+// mesmo Redis — um job publicado aqui pode ser executado por outro processo de
+// teste. Por isso o assert de status usa `waitForJob` (estado terminal), nao uma
+// leitura instantanea. A execucao dupla e inofensiva: a ingestao e idempotente.
 // Requer o docker compose (Postgres com TimescaleDB + Redis) + migrations.
 
 const MIGRATION_DATABASE_URL =
@@ -100,6 +106,42 @@ describe('ETL (e2e)', () => {
     const outcome = await runner.run(tenantA, jobId);
     expect(outcome.status).toBe('succeeded');
     return outcome.status === 'succeeded' ? outcome.pointsIngested : 0;
+  }
+
+  // O job pode ser executado DUAS vezes: uma pelo runner que este teste chama e
+  // outra por um EtlConsumer vivo de OUTRO arquivo e2e rodando em paralelo (o
+  // grupo `etl-worker` e compartilhado no Redis — e exatamente o que um consumer
+  // group faz). A corrida e inofensiva porque a ingestao e idempotente, mas o
+  // status oscila `running` -> `succeeded`. Entao o assert espera o estado
+  // TERMINAL em vez de fotografar um instante.
+  async function waitForJob(
+    accountId: string,
+    timeoutMs = 10000,
+  ): Promise<{ source: string; status: string; pointsIngested: number }> {
+    const deadline = Date.now() + timeoutMs;
+    let last:
+      { source: string; status: string; pointsIngested: number } | undefined;
+    while (Date.now() < deadline) {
+      const res = await request(app.getHttpServer())
+        .get('/etl/jobs')
+        .set('Authorization', auth(aTokens.get(Role.USER)!))
+        .expect(200);
+      last = (
+        res.body as Array<{
+          source: string;
+          status: string;
+          pointsIngested: number;
+          accountId: string;
+        }>
+      ).find((j) => j.accountId === accountId);
+      if (last && (last.status === 'succeeded' || last.status === 'failed')) {
+        return last;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(
+      `job de ${accountId} nao chegou a estado terminal: ${JSON.stringify(last)}`,
+    );
   }
 
   async function countPoints(tenantId: string): Promise<number> {
@@ -230,18 +272,7 @@ describe('ETL (e2e)', () => {
     });
 
     it('o job guarda o resultado (succeeded + pontos ingeridos)', async () => {
-      const res = await request(app.getHttpServer())
-        .get('/etl/jobs')
-        .set('Authorization', auth(aTokens.get(Role.USER)!))
-        .expect(200);
-      const jobs = res.body as Array<{
-        source: string;
-        status: string;
-        pointsIngested: number;
-        accountId: string;
-      }>;
-      const job = jobs.find((j) => j.accountId === 'acc-ingest');
-      expect(job).toMatchObject({
+      expect(await waitForJob('acc-ingest')).toMatchObject({
         source: 'fake',
         status: 'succeeded',
         pointsIngested: EXPECTED_POINTS,

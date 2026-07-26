@@ -144,4 +144,77 @@ describe('RateLimitGuard', () => {
     expect(await guard.beforeRequest('meta_ads', 'tenant-A')).toBe(300_000);
     expect(total()).toBe(300_000);
   });
+
+  // ✅ Criterio de aceite "respeito ao BUC (mock de header)" do card F2-T3.
+  describe('Business Use Case: bloqueio DECLARADO pelo provedor', () => {
+    it('estimated_time_to_regain_access vira pausa daquele tamanho', async () => {
+      const { guard, store } = build();
+
+      const ratio = await guard.afterResponse('meta_ads', 'tenant-A', {
+        'x-business-use-case-usage': JSON.stringify({
+          '1234567890': [
+            {
+              type: 'ads_insights',
+              call_count: 100,
+              total_cputime: 100,
+              total_time: 100,
+              estimated_time_to_regain_access: 12, // minutos
+            },
+          ],
+        }),
+      });
+
+      // Bloqueado = orcamento estourado.
+      expect(ratio).toBe(1);
+      const entry = store.get('etl:rl:meta_ads:tenant-A');
+      // 12 min, e nao o cooldown fixo de 60s: bater na porta fechada de novo so
+      // queimaria mais cota de BUC.
+      expect(entry?.expiresAt).toBeDefined();
+      const waited = await guard.beforeRequest('meta_ads', 'tenant-A');
+      expect(waited).toBe(300_000); // teto total por chamada (a pausa e maior)
+    });
+
+    it('a pausa do BUC respeita o teto configurado', async () => {
+      process.env.ETL_RATE_LIMIT_MAX_PAUSE_SECONDS = '90';
+      const { guard, slept } = build();
+
+      await guard.afterResponse('meta_ads', 'tenant-A', {
+        // 10.000 min: valor absurdo (bug do provedor ou header adulterado) nao
+        // pode congelar a fonte do tenant.
+        'x-business-use-case-usage': JSON.stringify({
+          '1': [{ estimated_time_to_regain_access: 10_000 }],
+        }),
+      });
+      const waited = await guard.beforeRequest('meta_ads', 'tenant-A');
+
+      expect(waited).toBe(90_000);
+      expect(slept).toEqual([30_000, 30_000, 30_000]);
+    });
+
+    it('bloqueio de um tenant nao bloqueia o outro', async () => {
+      const { guard } = build();
+
+      await guard.afterResponse('meta_ads', 'tenant-A', {
+        'x-business-use-case-usage': JSON.stringify({
+          '1': [{ estimated_time_to_regain_access: 5 }],
+        }),
+      });
+
+      expect(await guard.beforeRequest('meta_ads', 'tenant-B')).toBe(0);
+    });
+
+    it('percentual alto SEM bloqueio continua caindo no cooldown normal', async () => {
+      process.env.ETL_RATE_LIMIT_COOLDOWN_SECONDS = '20';
+      const { guard, slept } = build();
+
+      await guard.afterResponse('meta_ads', 'tenant-A', {
+        'x-business-use-case-usage': JSON.stringify({
+          '1': [{ type: 'ads_insights', call_count: 96 }],
+        }),
+      });
+      await guard.beforeRequest('meta_ads', 'tenant-A');
+
+      expect(slept).toEqual([20_000]);
+    });
+  });
 });

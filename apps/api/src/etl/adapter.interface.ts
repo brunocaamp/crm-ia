@@ -1,4 +1,5 @@
 import type { MetricGranularity } from '../db/schema/metrics';
+import type { AdapterCredentials } from './adapter-credentials.service';
 import type { Dimensions } from './dimensions';
 import type { EtlHttpClient } from './etl-http.client';
 
@@ -34,6 +35,9 @@ export interface AdapterContext {
   accountId: string;
   window: FetchWindow;
   http: EtlHttpClient;
+  // Token da fonte, ja decriptado do cofre (F2-T1) e JA ESCOPADO ao tenant
+  // deste job — o adapter nao passa tenantId, logo nao alcanca outro tenant.
+  credentials: AdapterCredentials;
   logger: AdapterLogger;
 }
 
@@ -48,4 +52,12 @@ export interface SourceAdapter {
   readonly id: string;
   readonly displayName: string;
   fetch(context: AdapterContext): Promise<MetricPointInput[]>;
+
+  // Opcional: forma CANONICA do accountId desta fonte (F2-T3). Sem isso, uma
+  // mesma conta escrita de duas formas (o Meta aceita "123" e "act_123") viraria
+  // duas series identicas na hypertable e dois jobs para a mesma janela — o
+  // `accountId` entra tanto na UNIQUE de idempotencia quanto na de janela.
+  // Deve lancar se a forma for invalida: o controller transforma isso em 400,
+  // em vez de deixar o job falhar so quando o worker pegar.
+  normalizeAccountId?(raw: string): string;
 }

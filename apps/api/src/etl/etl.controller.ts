@@ -42,17 +42,30 @@ export class EtlController {
   @Post('jobs')
   @Roles(Role.MANAGER)
   async enqueue(@Body() dto: EnqueueJobDto) {
-    if (!this.registry.has(dto.source)) {
+    const adapter = this.registry.get(dto.source);
+    if (!adapter) {
       throw new BadRequestException('Fonte de dados desconhecida');
     }
     if (dto.windowEnd.getTime() <= dto.windowStart.getTime()) {
       throw new BadRequestException('Janela invalida (fim <= inicio)');
     }
+    // Forma canonica da conta ANTES de gravar o job: e o `accountId` que entra
+    // na UNIQUE da janela e na chave de idempotencia dos pontos. Conta invalida
+    // vira 400 aqui, em vez de um job que so falha quando o worker pega.
+    let accountId = dto.accountId;
+    try {
+      accountId = adapter.normalizeAccountId?.(dto.accountId) ?? dto.accountId;
+    } catch (error) {
+      throw new BadRequestException(
+        error instanceof Error ? error.message : 'Conta invalida',
+      );
+    }
+
     const job = await this.scheduler.enqueueAndPublish(
       this.tenantContext.getTenantId(),
       {
         source: dto.source,
-        accountId: dto.accountId,
+        accountId,
         windowStart: dto.windowStart,
         windowEnd: dto.windowEnd,
         granularity: dto.granularity,

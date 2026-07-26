@@ -35,6 +35,15 @@ export interface EtlRequestOptions {
   data?: unknown;
   // 0 desliga o cache para esta chamada (default: ETL_CACHE_TTL_SECONDS).
   cacheTtlSeconds?: number;
+  // Alguns provedores mandam rate-limit com status de erro comum: o Meta
+  // responde 400/403 com `error.code` 4/17/32/613/80000+ para "voce estourou a
+  // cota", que e espera, nao falha. Sem este gancho o job morreria num erro que
+  // so pedia paciencia.
+  //
+  // 🔒 Quem inspeciona o corpo e a FONTE (que conhece o contrato dela); o
+  // nucleo so recebe um boolean. O corpo cru nunca entra em erro nem em log —
+  // mesma regra do EtlHttpError.
+  retryableBody?: (payload: unknown) => boolean;
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -128,12 +137,20 @@ export class EtlHttpClient {
       await this.guard.afterResponse(source, tenantId, headers);
       lastStatus = status;
 
-      if (RETRYABLE_STATUS.has(status) && attempt < retries) {
+      // Rate-limit disfarcado de erro comum conta como retryable (e como pausa
+      // da fonte: o teto e por credencial, entao insistir so piora).
+      const throttledBody =
+        status >= 400 && (options.retryableBody?.(payload) ?? false);
+
+      if (
+        (RETRYABLE_STATUS.has(status) || throttledBody) &&
+        attempt < retries
+      ) {
         const retryAfterSeconds = parseRetryAfterSeconds(
           headers['retry-after'],
         );
         const delay = computeBackoffDelay(attempt, { retryAfterSeconds });
-        if (status === 429) {
+        if (status === 429 || throttledBody) {
           // A janela do 429 vale para as PROXIMAS chamadas desta fonte/tenant,
           // nao so para esta tentativa — senao um job paralelo bate de novo.
           await this.guard.pause(source, tenantId, delay);

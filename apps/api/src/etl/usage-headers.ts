@@ -18,6 +18,9 @@ const META_USAGE_HEADERS = [
   'x-app-usage',
   'x-ad-account-usage',
   'x-business-use-case-usage',
+  // Header especifico do endpoint de Insights (F2-T3). Traz `acc_id_util_pct`
+  // e `app_id_util_pct`, que a allowlist de percentual abaixo ja reconhece.
+  'x-fb-ads-insights-throttle',
 ];
 
 const LIMIT_HEADERS = ['ratelimit-limit', 'x-ratelimit-limit'];
@@ -45,6 +48,11 @@ const PERCENT_KEYS = new Set([
 function isPercentKey(key: string): boolean {
   return PERCENT_KEYS.has(key) || key.endsWith('_util_pct');
 }
+
+// A OUTRA metade do payload de uso: quanto tempo falta para o bloqueio sair.
+// `parseUsageRatio` ignora esta chave de proposito (nao e percentual);
+// `parseRegainAccessSeconds` e quem a le.
+const REGAIN_ACCESS_KEY = 'estimated_time_to_regain_access';
 
 // Maior percentual dentro de um objeto de uso do Meta. O payload pode ser
 // {call_count, total_time, total_cputime} ou, no caso do business-use-case, um
@@ -123,4 +131,65 @@ export function parseUsageRatio(
   // Pior caso entre as familias: pausar cedo demais custa latencia; pausar
   // tarde custa um bloqueio do provedor.
   return Math.min(1, Math.max(...ratios));
+}
+
+// Maior `estimated_time_to_regain_access` dentro de um payload de uso. Varre
+// recursivamente (o business-use-case e um mapa id -> array de objetos).
+function maxRegain(value: unknown): number | null {
+  if (Array.isArray(value)) {
+    const found = value
+      .map((item) => maxRegain(item))
+      .filter((n): n is number => n !== null);
+    return found.length > 0 ? Math.max(...found) : null;
+  }
+  if (typeof value === 'object' && value !== null) {
+    const found: number[] = [];
+    for (const [key, inner] of Object.entries(value)) {
+      if (typeof inner === 'number') {
+        if (key === REGAIN_ACCESS_KEY && Number.isFinite(inner) && inner > 0) {
+          found.push(inner);
+        }
+        continue;
+      }
+      const nested = maxRegain(inner);
+      if (nested !== null) {
+        found.push(nested);
+      }
+    }
+    return found.length > 0 ? Math.max(...found) : null;
+  }
+  return null;
+}
+
+// Segundos ate o provedor devolver o acesso, quando ele DECLARA um bloqueio
+// (F2-T3). Diferente do percentual: `parseUsageRatio` diz "estou chegando
+// perto"; isto diz "voce ja bateu, volte em X". O Meta so manda quando bloqueia
+// de fato, entao a ausencia (null) e o caso normal.
+//
+// ⚠️ SUPOSICAO DOCUMENTADA: o Meta documenta `estimated_time_to_regain_access`
+// do Business Use Case em MINUTOS, e e assim que convertemos. Nao ha credencial
+// real neste ambiente para confirmar empiricamente; se um dia se provar
+// segundos, a pausa fica 60x maior que o necessario (o teto do guard limita o
+// estrago) e a correcao e uma linha aqui.
+export function parseRegainAccessSeconds(headers: HeaderBag): number | null {
+  const minutes: number[] = [];
+
+  for (const name of META_USAGE_HEADERS) {
+    const raw = headerValue(headers, name);
+    if (!raw) {
+      continue;
+    }
+    try {
+      const found = maxRegain(JSON.parse(raw));
+      if (found !== null) {
+        minutes.push(found);
+      }
+    } catch {
+      // JSON podre ja e reportado por parseUsageRatio (mesmo header, mesma
+      // chamada). Aqui so nao ha sinal de bloqueio a extrair.
+      continue;
+    }
+  }
+
+  return minutes.length > 0 ? Math.max(...minutes) * 60 : null;
 }

@@ -1,3 +1,4 @@
+import type { AdapterCredentialsService } from './adapter-credentials.service';
 import type { AdapterRegistry } from './adapter.registry';
 import type { SourceAdapter } from './adapter.interface';
 import { EtlHttpClient, EtlHttpError } from './etl-http.client';
@@ -33,13 +34,34 @@ function build(adapter: SourceAdapter | null) {
   const upsert = jest.fn(() => Promise.resolve(0));
   const sink = { upsert } as unknown as MetricsSinkService;
 
+  // O resolver de credencial e criado POR TENANT pelo runner: o teste captura
+  // com qual tenant ele foi amarrado.
+  // Devolve um token que CARREGA o tenant/provider pedidos: se a amarracao
+  // vazasse, o proprio valor entregaria.
+  const accessToken = jest.fn((tenantId: string, provider: string) =>
+    Promise.resolve(`token:${tenantId}:${provider}`),
+  );
+  const forTenant = jest.fn((tenantId: string) => ({
+    accessToken: (provider: string) => accessToken(tenantId, provider),
+  }));
+  const credentials = { forTenant } as unknown as AdapterCredentialsService;
+
   const service = new EtlRunnerService(
     jobs,
     registry,
     sink,
     {} as unknown as EtlHttpClient,
+    credentials,
   );
-  return { service, markRunning, markSucceeded, markFailed, upsert };
+  return {
+    service,
+    markRunning,
+    markSucceeded,
+    markFailed,
+    upsert,
+    forTenant,
+    accessToken,
+  };
 }
 
 function fakeAdapter(points: number): SourceAdapter {
@@ -95,6 +117,51 @@ describe('EtlRunnerService', () => {
           granularity: 'day',
         },
       }),
+    );
+  });
+
+  // 🔒 F2-T3: o adapter recebe um resolver de credencial JA amarrado ao tenant
+  // do job. Nao existe parametro de tenant para ele passar errado — e por isso
+  // que este teste checa a AMARRACAO, nao um WHERE.
+  it('a credencial entregue ao adapter e escopada ao tenant do job', async () => {
+    const seen: string[] = [];
+    const fetch = jest.fn(
+      (context: { credentials: { accessToken(p: string): Promise<string> } }) =>
+        context.credentials.accessToken('meta_ads').then((token) => {
+          seen.push(token);
+          return [];
+        }),
+    );
+    const { service, forTenant, accessToken } = build({
+      id: 'fake',
+      displayName: 'fake',
+      fetch,
+    });
+
+    await service.run('tenant-A', 'job-1');
+
+    expect(forTenant).toHaveBeenCalledWith('tenant-A');
+    expect(forTenant).toHaveBeenCalledTimes(1);
+    // O provider vem do adapter; o tenant, do runner — nunca do adapter.
+    expect(accessToken).toHaveBeenCalledWith('tenant-A', 'meta_ads');
+    expect(seen).toEqual(['token:tenant-A:meta_ads']);
+  });
+
+  it('sem conexao ativa: motivo NOSSO chega inteiro ao job (nao "falha inesperada")', async () => {
+    const missing = new Error('sem conexao ativa de meta_ads para este tenant');
+    missing.name = 'MissingCredentialError';
+    const fetch = jest.fn(() => Promise.reject(missing));
+    const { service, markFailed } = build({
+      id: 'meta_ads',
+      displayName: 'Meta Ads',
+      fetch,
+    });
+
+    await expect(service.run('tenant-A', 'job-1')).rejects.toThrow();
+    expect(markFailed).toHaveBeenCalledWith(
+      'tenant-A',
+      'job-1',
+      'sem conexao ativa de meta_ads para este tenant',
     );
   });
 

@@ -1,4 +1,4 @@
-import { parseUsageRatio } from './usage-headers';
+import { parseRegainAccessSeconds, parseUsageRatio } from './usage-headers';
 
 describe('parseUsageRatio', () => {
   it('le o x-app-usage do Meta e pega o pior percentual', () => {
@@ -89,6 +89,74 @@ describe('parseUsageRatio', () => {
   it('limite zero nao vira divisao por zero', () => {
     expect(
       parseUsageRatio({ 'ratelimit-limit': '0', 'ratelimit-remaining': '0' }),
+    ).toBeNull();
+  });
+
+  it('le o x-fb-ads-insights-throttle (header proprio do Insights)', () => {
+    expect(
+      parseUsageRatio({
+        'x-fb-ads-insights-throttle': JSON.stringify({
+          app_id_util_pct: 12.3,
+          acc_id_util_pct: 88.6,
+          ads_api_access_tier: 'standard_access',
+        }),
+      }),
+    ).toBeCloseTo(0.886);
+  });
+});
+
+// F2-T3: a OUTRA metade do payload de uso — quanto tempo falta para o bloqueio
+// sair. `parseUsageRatio` diz "estou chegando perto"; isto diz "voce ja bateu".
+describe('parseRegainAccessSeconds', () => {
+  it('le o estimated_time_to_regain_access do business-use-case (minutos)', () => {
+    expect(
+      parseRegainAccessSeconds({
+        'x-business-use-case-usage': JSON.stringify({
+          '1234567890': [
+            {
+              type: 'ads_insights',
+              call_count: 100,
+              estimated_time_to_regain_access: 30,
+            },
+          ],
+        }),
+      }),
+    ).toBe(30 * 60);
+  });
+
+  it('varios use cases bloqueados => o pior caso manda', () => {
+    expect(
+      parseRegainAccessSeconds({
+        'x-business-use-case-usage': JSON.stringify({
+          '1': [{ estimated_time_to_regain_access: 5 }],
+          '2': [{ estimated_time_to_regain_access: 45 }],
+        }),
+      }),
+    ).toBe(45 * 60);
+  });
+
+  it('sem bloqueio => null (o caso NORMAL: o Meta so manda quando bloqueia)', () => {
+    expect(parseRegainAccessSeconds({})).toBeNull();
+    expect(
+      parseRegainAccessSeconds({
+        'x-app-usage': JSON.stringify({ call_count: 20, total_time: 30 }),
+      }),
+    ).toBeNull();
+  });
+
+  it('zero nao e bloqueio (o Meta manda 0 quando ha acesso)', () => {
+    expect(
+      parseRegainAccessSeconds({
+        'x-business-use-case-usage': JSON.stringify({
+          '1': [{ call_count: 10, estimated_time_to_regain_access: 0 }],
+        }),
+      }),
+    ).toBeNull();
+  });
+
+  it('JSON podre => null em vez de explodir', () => {
+    expect(
+      parseRegainAccessSeconds({ 'x-business-use-case-usage': '{quebrado' }),
     ).toBeNull();
   });
 });
