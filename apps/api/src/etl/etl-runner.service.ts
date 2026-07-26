@@ -30,7 +30,8 @@ function sanitizeReason(error: unknown): string {
       error.name === 'InvalidMetricPointError' ||
       error.name === 'MissingCredentialError' ||
       error.name === 'MetaAdsAdapterError' ||
-      error.name === 'GoogleAdsAdapterError')
+      error.name === 'GoogleAdsAdapterError' ||
+      error.name === 'InstagramAdapterError')
   ) {
     // Mensagens nossas, sem conteudo de terceiro — seguras de expor.
     return error.message;

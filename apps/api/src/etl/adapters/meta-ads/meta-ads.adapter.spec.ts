@@ -1,7 +1,6 @@
 import type { AdapterContext } from '../../adapter.interface';
 import type { EtlHttpClient, EtlRequestOptions } from '../../etl-http.client';
 import {
-  isMetaRateLimitError,
   MetaAdsAdapterError,
   MetaAdsSourceAdapter,
   normalizeAdAccountId,
@@ -263,25 +262,6 @@ describe('toTimeRange', () => {
   });
 });
 
-describe('isMetaRateLimitError', () => {
-  // O Meta responde rate-limit com HTTP 400/403 + codigo no corpo. Sem
-  // reconhecer isso, o framework trataria espera como falha definitiva.
-  it('reconhece os codigos de rate-limit (inclusive a faixa de BUC)', () => {
-    for (const code of [4, 17, 32, 613, 80000, 80004, 80014]) {
-      expect(isMetaRateLimitError({ error: { code } })).toBe(true);
-    }
-  });
-
-  it('erro de negocio comum NAO vira retry (100 = parametro invalido)', () => {
-    expect(isMetaRateLimitError({ error: { code: 100 } })).toBe(false);
-    expect(isMetaRateLimitError({ error: { code: 190 } })).toBe(false);
-    expect(isMetaRateLimitError({ error: { code: 79999 } })).toBe(false);
-    expect(isMetaRateLimitError({ error: { code: 80015 } })).toBe(false);
-  });
-
-  it('payload estranho nao explode e nao vira retry', () => {
-    for (const payload of [null, undefined, 'texto', 42, {}, { error: null }]) {
-      expect(isMetaRateLimitError(payload)).toBe(false);
-    }
-  });
-});
+// Os testes de `isMetaRateLimitError` moraram aqui ate a F2-T5; hoje a funcao e
+// da familia Meta inteira (o Instagram usa a mesma) e vive em
+// `adapters/meta/graph.spec.ts`.

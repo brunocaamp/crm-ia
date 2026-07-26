@@ -5,6 +5,11 @@ import type {
   SourceAdapter,
 } from '../../adapter.interface';
 import {
+  isMetaRateLimitError,
+  metaGraphBaseUrl,
+  toDayRange,
+} from '../meta/graph';
+import {
   insightsRows,
   isMetaLevel,
   META_LEVELS,
@@ -17,7 +22,6 @@ import {
 // conexao daquele provider que fornece o token deste adapter.
 export const META_ADS_SOURCE_ID = 'meta_ads';
 
-const DEFAULT_GRAPH_BASE_URL = 'https://graph.facebook.com/v21.0';
 const DEFAULT_PAGE_LIMIT = 100;
 const DEFAULT_MAX_PAGES = 20;
 
@@ -58,16 +62,6 @@ const DEFAULT_CONVERSION_ACTIONS = [
   'onsite_conversion.lead_grouped',
 ];
 
-// Codigos com que o Meta responde "voce estourou a cota" — em HTTP 400/403, nao
-// 429. Sem reconhece-los, o EtlHttpClient trataria espera como falha definitiva
-// e o job morreria por impaciencia.
-//   4     limite do app        17    limite do usuario
-//   32    limite da pagina     613   limite custom (Marketing API)
-//   80000..80014               limites por Business Use Case (inclui Insights)
-const RATE_LIMIT_CODES = new Set([4, 17, 32, 613]);
-const BUC_CODE_MIN = 80000;
-const BUC_CODE_MAX = 80014;
-
 // Erro de uso do adapter (janela/conta invalida). Nome proprio: o runner o
 // classifica como motivo NOSSO e o expoe sanitizado no job.
 export class MetaAdsAdapterError extends Error {
@@ -75,10 +69,6 @@ export class MetaAdsAdapterError extends Error {
     super(message);
     this.name = 'MetaAdsAdapterError';
   }
-}
-
-function graphBaseUrl(): string {
-  return process.env.META_GRAPH_BASE_URL ?? DEFAULT_GRAPH_BASE_URL;
 }
 
 function configuredLevels(): MetaLevel[] {
@@ -128,37 +118,17 @@ export function normalizeAdAccountId(raw: string): string {
 }
 
 // [start, end) da janela -> time_range do Meta, que e INCLUSIVO nos dois lados.
+// A conversao mora no modulo compartilhado da familia (o Instagram usa a mesma);
+// aqui so o erro e nosso.
 export function toTimeRange(window: { start: Date; end: Date }): {
   since: string;
   until: string;
 } {
-  const lastMs = window.end.getTime() - 1;
-  if (lastMs < window.start.getTime()) {
+  const range = toDayRange(window);
+  if (range === null) {
     throw new MetaAdsAdapterError('janela vazia');
   }
-  return {
-    since: window.start.toISOString().slice(0, 10),
-    until: new Date(lastMs).toISOString().slice(0, 10),
-  };
-}
-
-// Le SO o codigo numerico do erro — o corpo cru nunca sai daqui (pode trazer
-// token na mensagem de auth do provedor).
-export function isMetaRateLimitError(payload: unknown): boolean {
-  if (typeof payload !== 'object' || payload === null) {
-    return false;
-  }
-  const error = (payload as { error?: unknown }).error;
-  if (typeof error !== 'object' || error === null) {
-    return false;
-  }
-  const code = (error as { code?: unknown }).code;
-  if (typeof code !== 'number') {
-    return false;
-  }
-  return (
-    RATE_LIMIT_CODES.has(code) || (code >= BUC_CODE_MIN && code <= BUC_CODE_MAX)
-  );
+  return range;
 }
 
 // Adapter do Meta Ads (F2-T3) — o primeiro adapter REAL sobre o framework da
@@ -224,7 +194,7 @@ export class MetaAdsSourceAdapter implements SourceAdapter {
     level: MetaLevel,
     actions: ReadonlySet<string>,
   ): Promise<MetricPointInput[]> {
-    const url = `${graphBaseUrl()}/${request.account}/insights`;
+    const url = `${metaGraphBaseUrl()}/${request.account}/insights`;
     const fields = [...BASE_FIELDS, ...LEVEL_FIELDS[level]].join(',');
     const pageLimit = positiveEnv(
       'META_ADS_PAGE_LIMIT',

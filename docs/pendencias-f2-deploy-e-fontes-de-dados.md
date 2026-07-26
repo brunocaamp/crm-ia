@@ -27,6 +27,7 @@ de aceite, testes — para ser pego **um por vez**.
 | Framework de ETL + hypertable Timescale (F2-T2) | Implementado; **migration `0006` exige superusuário** |
 | Adapter Meta Ads (F2-T3) | Implementado; nomes de métrica validados por MCP, **envelope da resposta não** |
 | Adapter Google Ads (F2-T4) | Implementado; **nada validado contra conta real** |
+| Adapter Instagram Insights (F2-T5) | Implementado; **nada validado contra conta real** |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
 
@@ -317,6 +318,76 @@ Anúncios; `CLAUDE.md` atualizado com o que foi confirmado.
 
 ---
 
+## VAL-3 — Validar o adapter Instagram Insights contra conta real 🔴
+
+**Objetivo:** confirmar as três suposições que a F2-T5 assumiu sem conseguir ver
+uma resposta de verdade.
+
+**Por que existe:** o MCP do Meta disponível é de *ads* (`ads_get_ig_accounts`
+listaria mídia promovível, não Insights orgânico) e **nem está liberado** para
+esta ad account. Então o adapter foi escrito conforme documentação pública e
+coberto por servidor falso — o que valida a lógica, não o contrato.
+
+**Escopo:** conectar um perfil, ingerir uma janela curta e comparar com o app do
+Instagram / Meta Business Suite. Correções esperadas são pontuais.
+
+**Passos:**
+
+1. **Conecte o perfil** (a conta IG precisa ser Business/Creator e estar ligada a
+   uma Página do Facebook):
+   ```
+   POST /data-sources/connections/instagram_insights/authorize
+   (consentir no navegador)
+   GET  /data-sources/connections   → status=active
+   ```
+   O `accountId` do job é o **ig-user-id** (numérico), não o @usuário.
+2. **🔴 Item nº 1 — o dia da série.** Ingira 2–3 dias e compare o `reach` diário
+   com o do app:
+   ```sql
+   SELECT to_char(ts,'YYYY-MM-DD') AS dia, metric, value FROM metric_points
+   WHERE tenant_id = '<uuid>' AND source = 'instagram_insights'
+     AND dimensions->>'level' = 'account' ORDER BY ts, metric;
+   ```
+   Se **toda a série estiver deslocada em um dia**, é o `end_time`: ele marca o
+   FIM da janela de 24h. A regra atual lê o relógio de parede da string e volta
+   24h — acerta as duas formas comuns, mas **quebra se o Graph normalizar para
+   `+0000` uma conta em fuso positivo**. Correção isolada em `dayFromEndTime`
+   ([instagram-insights.normalizer.ts](apps/api/src/etl/adapters/instagram/instagram-insights.normalizer.ts)).
+3. **Confira quais métricas a sua versão da API aceita.** O Meta está migrando
+   `impressions` → `views` no IG e mexe em `accounts_engaged`/`total_interactions`
+   com frequência. Uma métrica inválida faz o Graph recusar a **chamada inteira**
+   (o grupo todo falha, não só ela) — o log mostra `EtlHttpError 400`. A correção
+   é env: `INSTAGRAM_SERIES_METRICS` / `INSTAGRAM_PERIOD_METRICS` /
+   `INSTAGRAM_MEDIA_METRICS`. Deixar um grupo **vazio** o desliga.
+4. **Confirme o field expansion.** `insights.metric(...)` dentro de `/media` é o
+   que evita 1 chamada por post. Se a sua versão recusar, o `insights` volta
+   vazio e nenhum ponto de post aparece — aí o plano B é uma chamada por post
+   (com `INSTAGRAM_MEDIA_PAGE_LIMIT` bem baixo) ou desligar o nível `media`.
+5. **Meça o consumo real do limite.** O teto do IG é `4800 × impressões / 24h` e
+   **escala com a audiência**: perfil novo tem orçamento quase zero. Rode uma
+   janela e confira no log se apareceu pausa por Business Use Case. Se aparecer
+   em conta pequena, suba `INSTAGRAM_CACHE_TTL_SECONDS` e/ou desligue o grupo de
+   período (que é 1 chamada por dia).
+6. **Confirme os dois renomes** olhando o app: `followers` (total) e
+   `followers_gained` (novos no dia) têm que bater com "seguidores" e com o
+   ganho diário do painel.
+
+**Divergências ESPERADAS — não são bug:**
+- **Post congelado:** métrica de post é *lifetime* e só é reingerida enquanto o
+  post estiver na janela de lookback. Post antigo para de atualizar por design.
+- **`ts` do post é a publicação**, não o dia da coleta — a linha "se move" no
+  tempo apenas quando o post é novo.
+
+**Critérios de aceite:** `reach`, `impressions` e `followers` batendo com o app
+para o mesmo dia; nenhum `EtlHttpError 400` de métrica inválida; `CLAUDE.md`
+atualizado trocando a nota honesta pelo que foi confirmado.
+
+**Testes:** ajuste primeiro os fixtures de
+[instagram-insights.e2e-spec.ts](apps/api/test/instagram-insights.e2e-spec.ts) e
+do spec do normalizer — a correção deve nascer de um teste vermelho.
+
+---
+
 ## FUP-1 — Proxy BFF + UI de integrações
 
 **Objetivo:** tirar as conexões e a ingestão do "curl com token de manager".
@@ -417,4 +488,4 @@ nova; o dashboard mostra o nome atual e o histórico continua inteiro.
 | Ler métricas | GET | `/etl/metrics` | user |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc`
-(os dois últimos ainda **sem adapter de ETL** — cards seguintes).
+(o `gsc` ainda **sem adapter de ETL** — card seguinte).
