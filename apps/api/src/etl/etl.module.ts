@@ -8,6 +8,7 @@ import { AdapterCredentialsService } from './adapter-credentials.service';
 import { AdapterRegistry } from './adapter.registry';
 import { FakeSourceAdapter } from './adapters/fake.adapter';
 import { GoogleAdsSourceAdapter } from './adapters/google-ads/google-ads.adapter';
+import { GscSourceAdapter } from './adapters/gsc/gsc.adapter';
 import { InstagramSourceAdapter } from './adapters/instagram/instagram.adapter';
 import { MetaAdsSourceAdapter } from './adapters/meta-ads/meta-ads.adapter';
 import { EtlCacheService } from './etl-cache.service';
@@ -42,6 +43,7 @@ import { RateLimitGuard } from './rate-limit.guard';
     MetaAdsSourceAdapter,
     GoogleAdsSourceAdapter,
     InstagramSourceAdapter,
+    GscSourceAdapter,
     AdapterCredentialsService,
     AdapterRegistry,
     RateLimitGuard,

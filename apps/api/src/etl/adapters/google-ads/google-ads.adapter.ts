@@ -4,7 +4,9 @@ import type {
   MetricPointInput,
   SourceAdapter,
 } from '../../adapter.interface';
+import { positiveEnv } from '../../adapter-env';
 import { OperationBudgetService } from '../../operation-budget.service';
+import { parseGoogleRetryDelaySeconds } from '../google/quota';
 import {
   buildConversionQuery,
   buildMetricsQuery,
@@ -48,14 +50,6 @@ export class GoogleAdsAdapterError extends Error {
 
 function baseUrl(): string {
   return process.env.GOOGLE_ADS_BASE_URL ?? DEFAULT_BASE_URL;
-}
-
-function positiveEnv(name: string, fallback: number, max: number): number {
-  const value = Number(process.env[name] ?? '');
-  if (!Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.floor(value), max);
 }
 
 function configuredLevels(): GoogleAdsLevel[] {
@@ -125,59 +119,6 @@ export function toDateRange(window: { start: Date; end: Date }): DateRange {
     since: window.start.toISOString().slice(0, 10),
     until: new Date(lastMs).toISOString().slice(0, 10),
   };
-}
-
-// Duration do proto3 JSON: "30s", "1.500s". Tambem aceita numero puro, por via
-// das duvidas.
-function durationToSeconds(raw: unknown): number | null {
-  if (typeof raw === 'number') {
-    return Number.isFinite(raw) && raw > 0 ? raw : null;
-  }
-  if (typeof raw !== 'string') {
-    return null;
-  }
-  const match = /^(\d+(?:\.\d+)?)s$/.exec(raw.trim());
-  if (!match) {
-    return null;
-  }
-  const seconds = Number(match[1]);
-  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
-}
-
-// Procura recursivamente o maior `retryDelay` do corpo de erro. Busca por chave
-// em vez de caminho fixo de proposito: o Google aninha isso fundo
-// (`error.details[].errors[].details.quotaErrorDetails.retryDelay`) e o caminho
-// muda com a versao da API — a chave, nao.
-//
-// 🔒 Devolve so um numero. O corpo cru (que pode carregar id de conta e
-// mensagem do provedor) nunca sai daqui — mesma regra do `isMetaRateLimitError`.
-export function parseGoogleAdsRetryDelaySeconds(
-  payload: unknown,
-): number | null {
-  if (Array.isArray(payload)) {
-    const found = payload
-      .map((item) => parseGoogleAdsRetryDelaySeconds(item))
-      .filter((value): value is number => value !== null);
-    return found.length > 0 ? Math.max(...found) : null;
-  }
-  if (typeof payload !== 'object' || payload === null) {
-    return null;
-  }
-  const found: number[] = [];
-  for (const [key, value] of Object.entries(payload)) {
-    if (key === 'retryDelay') {
-      const seconds = durationToSeconds(value);
-      if (seconds !== null) {
-        found.push(seconds);
-      }
-      continue;
-    }
-    const nested = parseGoogleAdsRetryDelaySeconds(value);
-    if (nested !== null) {
-      found.push(nested);
-    }
-  }
-  return found.length > 0 ? Math.max(...found) : null;
 }
 
 interface LevelRequest {
@@ -338,7 +279,7 @@ export class GoogleAdsSourceAdapter implements SourceAdapter {
         headers: request.headers,
         // O Google manda 429 SEM `Retry-After`: o tempo de espera vem dentro do
         // erro de quota. Sem este gancho o backoff chutaria a espera.
-        retryDelayFromBody: parseGoogleAdsRetryDelaySeconds,
+        retryDelayFromBody: parseGoogleRetryDelaySeconds,
       });
       pages += 1;
 

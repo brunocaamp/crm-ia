@@ -5,7 +5,6 @@ import {
   GoogleAdsAdapterError,
   GoogleAdsSourceAdapter,
   normalizeCustomerId,
-  parseGoogleAdsRetryDelaySeconds,
   toDateRange,
 } from './google-ads.adapter';
 import type { GoogleAdsSearchResponse } from './google-ads.normalizer';
@@ -315,57 +314,6 @@ describe('toDateRange', () => {
   });
 });
 
-describe('parseGoogleAdsRetryDelaySeconds', () => {
-  // ✅ CRITERIO "backoff em limite": o Google manda 429 SEM Retry-After — o
-  // tempo de espera vem aninhado no corpo do erro de quota.
-  it('acha o retryDelay onde quer que ele esteja no corpo', () => {
-    const payload = {
-      error: {
-        code: 429,
-        status: 'RESOURCE_EXHAUSTED',
-        details: [
-          {
-            errors: [
-              {
-                errorCode: { quotaError: 'RESOURCE_TEMPORARILY_EXHAUSTED' },
-                details: {
-                  quotaErrorDetails: {
-                    rateScope: 'ACCOUNT',
-                    retryDelay: '30s',
-                  },
-                },
-              },
-            ],
-          },
-        ],
-      },
-    };
-
-    expect(parseGoogleAdsRetryDelaySeconds(payload)).toBe(30);
-  });
-
-  it('com varios bloqueios declarados, fica com o pior caso', () => {
-    expect(
-      parseGoogleAdsRetryDelaySeconds([
-        { retryDelay: '5s' },
-        { nested: { retryDelay: '45.5s' } },
-      ]),
-    ).toBeCloseTo(45.5);
-  });
-
-  it('corpo sem retryDelay utilizavel devolve null (cai no exponencial)', () => {
-    for (const payload of [
-      null,
-      undefined,
-      'texto',
-      42,
-      {},
-      { error: { code: 429 } },
-      { retryDelay: 'trinta segundos' },
-      { retryDelay: '0s' },
-      { retryDelay: '-3s' },
-    ]) {
-      expect(parseGoogleAdsRetryDelaySeconds(payload)).toBeNull();
-    }
-  });
-});
+// Os testes de `parseGoogleRetryDelaySeconds` moraram aqui ate a F2-T6; hoje a
+// funcao serve a familia Google inteira (o GSC usa a mesma) e vive em
+// `adapters/google/quota.spec.ts`.

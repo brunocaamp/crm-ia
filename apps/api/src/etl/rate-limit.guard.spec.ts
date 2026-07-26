@@ -136,6 +136,31 @@ describe('RateLimitGuard', () => {
     expect(slept).toEqual([30_000, 30_000]);
   });
 
+  // Achado pelo e2e do Instagram (F2-T6): o EtlHttpClient chama `afterResponse`
+  // (que grava o bloqueio DECLARADO pelo provedor) e, logo depois, `pause` com o
+  // backoff da tentativa. Sem monotonicidade, o segundo apagava o primeiro — o
+  // provedor dizia "volte em 1 minuto" e nos voltavamos em 500ms.
+  describe('a pausa e monotonica', () => {
+    it('uma pausa curta NAO encurta uma longa que ja esta valendo', async () => {
+      const { guard, store } = build();
+
+      await guard.pause('meta_ads', 'tenant-A', 60_000);
+      await guard.pause('meta_ads', 'tenant-A', 500);
+
+      expect(await guard.beforeRequest('meta_ads', 'tenant-A')).toBe(60_000);
+      expect(store.has('etl:rl:meta_ads:tenant-A')).toBe(true);
+    });
+
+    it('mas uma pausa maior PROLONGA a que estava valendo', async () => {
+      const { guard } = build();
+
+      await guard.pause('meta_ads', 'tenant-A', 1_000);
+      await guard.pause('meta_ads', 'tenant-A', 30_000);
+
+      expect(await guard.beforeRequest('meta_ads', 'tenant-A')).toBe(30_000);
+    });
+  });
+
   it('a espera total tem teto (nao prende o worker para sempre)', async () => {
     const { guard, total } = build();
     await guard.pause('meta_ads', 'tenant-A', 60 * 60 * 1000); // 1 hora

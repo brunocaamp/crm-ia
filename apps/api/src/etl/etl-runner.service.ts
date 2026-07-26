@@ -31,7 +31,8 @@ function sanitizeReason(error: unknown): string {
       error.name === 'MissingCredentialError' ||
       error.name === 'MetaAdsAdapterError' ||
       error.name === 'GoogleAdsAdapterError' ||
-      error.name === 'InstagramAdapterError')
+      error.name === 'InstagramAdapterError' ||
+      error.name === 'GscAdapterError')
   ) {
     // Mensagens nossas, sem conteudo de terceiro — seguras de expor.
     return error.message;

@@ -4,6 +4,7 @@ import type {
   MetricPointInput,
   SourceAdapter,
 } from '../../adapter.interface';
+import { positiveEnv } from '../../adapter-env';
 import {
   isMetaRateLimitError,
   metaGraphBaseUrl,
@@ -81,14 +82,6 @@ function configuredLevels(): MetaLevel[] {
     .map((value) => value.trim())
     .filter(isMetaLevel);
   return levels.length > 0 ? levels : [...META_LEVELS];
-}
-
-function positiveEnv(name: string, fallback: number, max: number): number {
-  const value = Number(process.env[name] ?? '');
-  if (!Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.floor(value), max);
 }
 
 function conversionActions(): ReadonlySet<string> {

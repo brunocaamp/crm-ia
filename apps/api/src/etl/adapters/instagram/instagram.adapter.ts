@@ -4,6 +4,7 @@ import type {
   MetricPointInput,
   SourceAdapter,
 } from '../../adapter.interface';
+import { listEnv, positiveEnv } from '../../adapter-env';
 import {
   isMetaRateLimitError,
   metaGraphBaseUrl,
@@ -78,31 +79,11 @@ export class InstagramAdapterError extends Error {
   }
 }
 
-// Env ausente = lista default; env VAZIA = grupo DESLIGADO. A diferenca e
-// deliberada: desligar um grupo de metricas e uma alavanca legitima de cota
-// (deixar de puxar os agregados corta uma chamada por dia da janela), entao
-// `INSTAGRAM_PERIOD_METRICS=` precisa significar "nao puxe", nao "puxe o
-// default". `INSTAGRAM_LEVELS` segue a regra oposta (vazio = todos), porque
-// nenhum nivel deixaria a fonte sem fazer nada — isso e typo, nao escolha.
-function listEnv(name: string, fallback: readonly string[]): string[] {
-  const raw = process.env[name];
-  if (raw === undefined) {
-    return [...fallback];
-  }
-  return raw
-    .split(',')
-    .map((value) => value.trim())
-    .filter((value) => value !== '');
-}
-
-function positiveEnv(name: string, fallback: number, max: number): number {
-  const value = Number(process.env[name] ?? '');
-  if (!Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.floor(value), max);
-}
-
+// `listEnv` distingue env AUSENTE (= default) de env VAZIA (= grupo
+// DESLIGADO), e e essa distincao que faz `INSTAGRAM_PERIOD_METRICS=` significar
+// "nao puxe" — desligar um grupo e uma alavanca legitima de cota aqui.
+// `INSTAGRAM_LEVELS` abaixo segue a regra OPOSTA (vazio = todos), porque nenhum
+// nivel deixaria a fonte sem fazer nada: isso e typo, nao escolha.
 function configuredLevels(): InstagramLevel[] {
   const raw = process.env.INSTAGRAM_LEVELS;
   if (!raw) {

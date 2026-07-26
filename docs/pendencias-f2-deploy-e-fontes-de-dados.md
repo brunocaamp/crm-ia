@@ -28,6 +28,7 @@ de aceite, testes — para ser pego **um por vez**.
 | Adapter Meta Ads (F2-T3) | Implementado; nomes de métrica validados por MCP, **envelope da resposta não** |
 | Adapter Google Ads (F2-T4) | Implementado; **nada validado contra conta real** |
 | Adapter Instagram Insights (F2-T5) | Implementado; **nada validado contra conta real** |
+| Adapter Google Search Console (F2-T6) | Implementado; **nada validado contra propriedade real** |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
 
@@ -388,6 +389,67 @@ do spec do normalizer — a correção deve nascer de um teste vermelho.
 
 ---
 
+## VAL-4 — Validar o adapter Google Search Console contra propriedade real
+
+**Objetivo:** confirmar o formato da resposta e, principalmente, **calibrar a
+defasagem** com o comportamento real da propriedade.
+
+**Por que existe:** não havia credencial de Search Console no ambiente da F2-T6.
+A lógica está coberta por servidor falso (inclusive o cenário de duas rodadas que
+preenche o buraco), mas o *tamanho* da defasagem e o formato exato da resposta só
+a API real informa.
+
+**Escopo:** conectar uma propriedade, ingerir e comparar com a UI do GSC.
+
+**Passos:**
+
+1. **Conecte a propriedade** (`POST /data-sources/connections/gsc/authorize`).
+   O `accountId` do job é a propriedade **na forma exata do GSC**:
+   `sc-domain:exemplo.com` ou `https://exemplo.com/`. Se vier 403, o usuário
+   OAuth não tem acesso àquela propriedade no Search Console.
+2. **🔴 Calibre `GSC_LOOKBACK_DAYS`.** Ingira uma janela dos últimos dias e veja
+   até que data vieram linhas:
+   ```sql
+   SELECT DISTINCT to_char(ts,'YYYY-MM-DD') AS dia FROM metric_points
+   WHERE tenant_id = '<uuid>' AND source = 'gsc' ORDER BY 1 DESC LIMIT 10;
+   ```
+   A diferença entre hoje e o dia mais recente **é a defasagem real** daquela
+   propriedade. O default (5) precisa ser **maior** que ela, senão sobra buraco.
+   O log do adapter já aponta os dias faltantes ("provável defasagem do GSC").
+3. **Confira as métricas** contra o relatório de Desempenho do GSC para o mesmo
+   dia: `clicks` e `impressions` diretos, `ctr` em **percentual** (a API manda
+   fração; multiplicamos por 100) e `position` na escala do GSC (menor = melhor).
+4. **Confira a cardinalidade.** Veja quantas linhas de `query` vieram por dia:
+   ```sql
+   SELECT to_char(ts,'YYYY-MM-DD') AS dia, count(DISTINCT dimensions->>'query')
+   FROM metric_points WHERE tenant_id = '<uuid>' AND dimensions->>'level'='query'
+   GROUP BY 1 ORDER BY 1;
+   ```
+   Se bater no teto (`GSC_MAX_ROWS`, default 5000), o log avisa que a cauda ficou
+   de fora — decida se sobe o teto ou aceita só o topo.
+5. **Avalie `dataState`.** Com `final` (default) o dia mais recente demora; com
+   `all` ele aparece parcial e é corrigido nas rodadas seguintes. É decisão de
+   produto, não técnica.
+6. **Veja se a cota incomoda.** O contador vem **desligado** (`0`) porque a cota
+   do GSC é alta. Se aparecer 429 no log com vários sites no mesmo projeto do
+   Google Cloud, ligue `GSC_DAILY_OPERATIONS_BUDGET`.
+
+**Divergências ESPERADAS — não são bug:**
+- **Fuso:** as datas do GSC são do Pacífico, gravadas como meia-noite UTC —
+  deslocamento constante, não erro de agregação.
+- **Soma de `query` ≠ total do site:** o GSC omite termos raros/anonimizados, e
+  o total do nível `site` inclui o que não aparece na lista de queries. Isso é do
+  GSC, não da ingestão.
+
+**Critérios de aceite:** `clicks`/`impressions`/`ctr`/`position` batendo com a UI;
+`GSC_LOOKBACK_DAYS` calibrado acima da defasagem observada; `CLAUDE.md`
+atualizado com o que foi confirmado.
+
+**Arquivos:** [gsc.adapter.ts](apps/api/src/etl/adapters/gsc/gsc.adapter.ts) ·
+[gsc.normalizer.ts](apps/api/src/etl/adapters/gsc/gsc.normalizer.ts)
+
+---
+
 ## FUP-1 — Proxy BFF + UI de integrações
 
 **Objetivo:** tirar as conexões e a ingestão do "curl com token de manager".
@@ -487,5 +549,5 @@ nova; o dashboard mostra o nome atual e o histórico continua inteiro.
 | Ver jobs | GET | `/etl/jobs` | user |
 | Ler métricas | GET | `/etl/metrics` | user |
 
-Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc`
-(o `gsc` ainda **sem adapter de ETL** — card seguinte).
+Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
+quatro já com adapter de ETL (F2-T3 → F2-T6).

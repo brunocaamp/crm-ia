@@ -144,6 +144,13 @@ export class RateLimitGuard {
   // Pausa explicita (usada quando o provedor manda 429 com Retry-After: a
   // janela vale para as proximas chamadas da mesma fonte/tenant, nao so para a
   // tentativa atual).
+  //
+  // A pausa e MONOTONICA: nunca encurta uma que ja esta valendo. Sem isso, a
+  // ordem das chamadas do EtlHttpClient trabalharia contra nos — o provedor
+  // declara um bloqueio longo no header (`afterResponse` grava, digamos, 60s) e
+  // logo em seguida o backoff da tentativa grava os seus ~500ms por cima,
+  // apagando o que o provedor mandou e liberando a proxima chamada para bater na
+  // porta fechada. Prolongar sempre pode; encurtar, nunca.
   async pause(
     source: string,
     tenantId: string,
@@ -152,11 +159,12 @@ export class RateLimitGuard {
     if (durationMs <= 0) {
       return;
     }
-    await this.redis.set(
-      this.pauseKey(source, tenantId),
-      'throttled',
-      'PX',
-      Math.ceil(Math.min(durationMs, maxPauseMs())),
-    );
+    const capped = Math.ceil(Math.min(durationMs, maxPauseMs()));
+    const key = this.pauseKey(source, tenantId);
+    const remaining = await this.redis.pttl(key);
+    if (remaining >= capped) {
+      return;
+    }
+    await this.redis.set(key, 'throttled', 'PX', capped);
   }
 }
