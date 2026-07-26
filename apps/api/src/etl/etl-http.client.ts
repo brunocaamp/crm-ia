@@ -44,6 +44,13 @@ export interface EtlRequestOptions {
   // nucleo so recebe um boolean. O corpo cru nunca entra em erro nem em log —
   // mesma regra do EtlHttpError.
   retryableBody?: (payload: unknown) => boolean;
+  // Irmao do anterior, para quem manda o TEMPO de espera no corpo em vez do
+  // header `Retry-After`: o Google Ads devolve 429 com `retryDelay: "30s"`
+  // dentro do erro de quota, e sem ler isso o backoff exponencial chutaria uma
+  // espera qualquer. Segundos, ou null quando nao ha nada declarado.
+  //
+  // 🔒 Mesma regra: quem le o corpo e a fonte; o nucleo so recebe um numero.
+  retryDelayFromBody?: (payload: unknown) => number | null;
 }
 
 const defaultSleep = (ms: number): Promise<void> =>
@@ -146,14 +153,32 @@ export class EtlHttpClient {
         (RETRYABLE_STATUS.has(status) || throttledBody) &&
         attempt < retries
       ) {
-        const retryAfterSeconds = parseRetryAfterSeconds(
-          headers['retry-after'],
-        );
-        const delay = computeBackoffDelay(attempt, { retryAfterSeconds });
+        // Tempo DECLARADO pelo provedor: header `Retry-After` ou, para quem
+        // manda no corpo, o gancho da fonte (F2-T4).
+        const declaredSeconds =
+          parseRetryAfterSeconds(headers['retry-after']) ??
+          options.retryDelayFromBody?.(payload) ??
+          null;
+        const delay = computeBackoffDelay(attempt, {
+          retryAfterSeconds: declaredSeconds,
+        });
         if (status === 429 || throttledBody) {
           // A janela do 429 vale para as PROXIMAS chamadas desta fonte/tenant,
           // nao so para esta tentativa — senao um job paralelo bate de novo.
-          await this.guard.pause(source, tenantId, delay);
+          //
+          // A pausa segue o tempo DECLARADO, nao o teto do backoff: sao coisas
+          // diferentes. O backoff limita quanto o WORKER dorme numa tentativa
+          // (8s por default — ele nao pode travar); a janela do provedor pode
+          // ser bem maior. Pausar so 8s quando o provedor disse 30 garantiria
+          // bater na porta fechada de novo. O `beforeRequest` absorve o resto em
+          // fatias, e o `guard.pause` ainda aplica o teto absoluto
+          // (ETL_RATE_LIMIT_MAX_PAUSE_SECONDS) — valor de terceiro nao manda
+          // sozinho.
+          const pauseMs =
+            declaredSeconds !== null
+              ? Math.max(delay, declaredSeconds * 1000)
+              : delay;
+          await this.guard.pause(source, tenantId, pauseMs);
         }
         this.logger.warn(
           `${source}: resposta ${status} — nova tentativa (${attempt + 1}/${retries}) em ${Math.round(delay)}ms`,

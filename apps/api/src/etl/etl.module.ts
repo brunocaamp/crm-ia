@@ -7,6 +7,7 @@ import { RedisModule } from '../redis/redis.module';
 import { AdapterCredentialsService } from './adapter-credentials.service';
 import { AdapterRegistry } from './adapter.registry';
 import { FakeSourceAdapter } from './adapters/fake.adapter';
+import { GoogleAdsSourceAdapter } from './adapters/google-ads/google-ads.adapter';
 import { MetaAdsSourceAdapter } from './adapters/meta-ads/meta-ads.adapter';
 import { EtlCacheService } from './etl-cache.service';
 import { EtlConsumer } from './etl.consumer';
@@ -16,6 +17,7 @@ import { EtlJobsService } from './etl-jobs.service';
 import { EtlRunnerService } from './etl-runner.service';
 import { EtlSchedulerService } from './etl-scheduler.service';
 import { MetricsSinkService } from './metrics-sink.service';
+import { OperationBudgetService } from './operation-budget.service';
 import { RateLimitGuard } from './rate-limit.guard';
 
 // Framework de ETL + serie de metricas no Timescale (F2-T2) + adapters reais
@@ -37,9 +39,11 @@ import { RateLimitGuard } from './rate-limit.guard';
   providers: [
     FakeSourceAdapter,
     MetaAdsSourceAdapter,
+    GoogleAdsSourceAdapter,
     AdapterCredentialsService,
     AdapterRegistry,
     RateLimitGuard,
+    OperationBudgetService,
     EtlCacheService,
     EtlHttpClient,
     EtlJobsService,

@@ -119,6 +119,46 @@ describe('EtlHttpClient', () => {
     expect(pause).toHaveBeenCalledWith('fake', 'tenant-A', 2000);
   });
 
+  // F2-T4: nem todo provedor manda `Retry-After`. O Google Ads devolve 429 com
+  // o tempo de espera ANINHADO NO CORPO do erro de quota — sem este gancho o
+  // backoff chutaria a espera e bateria na porta fechada de novo.
+  it('CRITERIO: o delay declarado no CORPO alimenta a espera', async () => {
+    const { client, slept, request } = build([
+      { status: 429, data: { error: { retryDelay: '3s' } } },
+      { status: 200, data: { ok: true } },
+    ]);
+
+    await client.request({
+      ...baseOpts,
+      retryDelayFromBody: (payload) =>
+        (payload as { error?: { retryDelay?: string } }).error?.retryDelay ===
+        '3s'
+          ? 3
+          : null,
+    });
+
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(slept).toEqual([3000]);
+  });
+
+  // A pausa e o sleep respondem a perguntas diferentes: quanto a FONTE fica
+  // fechada vs. quanto o WORKER pode dormir numa tentativa. Antes da F2-T4 a
+  // pausa herdava o teto do backoff, entao um bloqueio de 60s virava pausa de
+  // 8s — e a chamada seguinte batia na porta fechada.
+  it('a pausa segue o tempo DECLARADO, nao o teto do backoff', async () => {
+    const { client, pause, slept } = build([
+      { status: 429, headers: { 'retry-after': '60' } },
+      { status: 200 },
+    ]);
+
+    await client.request(baseOpts);
+
+    expect(pause).toHaveBeenCalledWith('fake', 'tenant-A', 60000);
+    // O worker nao dorme 60s numa tentativa: o teto do backoff vale para o
+    // sleep, e o `beforeRequest` absorve o resto em fatias.
+    expect(slept).toEqual([8000]);
+  });
+
   it('sem Retry-After usa backoff exponencial e retoma', async () => {
     const { client, slept } = build([
       { status: 503 },

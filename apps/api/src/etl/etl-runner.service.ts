@@ -29,7 +29,8 @@ function sanitizeReason(error: unknown): string {
     (error.name === 'AdapterNotFoundError' ||
       error.name === 'InvalidMetricPointError' ||
       error.name === 'MissingCredentialError' ||
-      error.name === 'MetaAdsAdapterError')
+      error.name === 'MetaAdsAdapterError' ||
+      error.name === 'GoogleAdsAdapterError')
   ) {
     // Mensagens nossas, sem conteudo de terceiro — seguras de expor.
     return error.message;
