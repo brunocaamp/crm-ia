@@ -1,0 +1,420 @@
+# Pendências F2 — deploy, validação com credencial real e follow-ups
+
+Registro do que **ainda precisa ser feito, implementado ou revisado** para as
+fontes de dados (F2-T1 → F2-T4) funcionarem de verdade fora do ambiente de
+desenvolvimento.
+
+Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
+que **não pôde ser validado** porque não havia credencial real no ambiente. Cada
+item está no formato dos cards do backlog — objetivo, escopo, passos, critérios
+de aceite, testes — para ser pego **um por vez**.
+
+> **Como usar:** escolha UM card, leia a seção "Passos", trabalhe em feature
+> branch e rode a suíte antes de dizer que terminou (regra do `CLAUDE.md`).
+> Os cards `OPS-*` são de operação/configuração (não mudam código); os `VAL-*`
+> exigem credencial real e podem gerar correção de uma linha; os `FUP-*` são
+> implementação deferida.
+
+> 🔒 **Nenhum segredo entra neste arquivo, no `.env.example` ou em qualquer
+> commit.** A referência de *quais* variáveis existem é o
+> [.env.example](.env.example); os *valores* vivem no gerenciador de segredos.
+
+## Estado atual (o que já existe)
+
+| Camada | Situação |
+|---|---|
+| Conexões OAuth + cofre AES-256-GCM + refresh (F2-T1) | Implementado e testado; **keyring de produção não configurado** |
+| Framework de ETL + hypertable Timescale (F2-T2) | Implementado; **migration `0006` exige superusuário** |
+| Adapter Meta Ads (F2-T3) | Implementado; nomes de métrica validados por MCP, **envelope da resposta não** |
+| Adapter Google Ads (F2-T4) | Implementado; **nada validado contra conta real** |
+| Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
+| UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
+
+---
+
+## OPS-1 — Configurar segredos e envs de produção
+
+**Objetivo:** sair do estado "defaults de desenvolvimento" para um ambiente onde
+nenhuma credencial é inventada pelo boot e nenhuma falha silenciosa acontece.
+
+**Por que existe:** três coisas hoje têm *default inseguro de dev* e só falham no
+momento em que alguém tenta usar de verdade — o keyring do cofre, o token do
+salto interno e o bearer dos MCP servers de 1ª parte.
+
+**Escopo:** apenas configuração (variáveis + segredos). Nenhuma mudança de código.
+
+**Passos:**
+
+1. **Keyring do cofre de tokens** (🔒 o mais crítico — sem isto os tokens das
+   contas de mídia ficam cifrados com chave pública de dev):
+   ```bash
+   openssl rand -base64 32
+   ```
+   Configure `DATA_SOURCE_ENC_KEYS={"1":"<a chave>"}` e
+   `DATA_SOURCE_ENC_ACTIVE_KEY=1`. A rotação futura é: adicionar `"2"` ao JSON e
+   apontar a ativa nela — a versão antiga continua decriptando o que já está
+   gravado (`key_version` por linha).
+2. **Apps OAuth das plataformas:** `META_APP_ID`/`META_APP_SECRET` e
+   `GOOGLE_CLIENT_ID`/`GOOGLE_CLIENT_SECRET`. Sem eles o `providerClientCredentials`
+   falha fechado ao iniciar o fluxo (é o comportamento correto).
+3. **Redirect do callback:** `DATA_SOURCE_OAUTH_REDIRECT_URI` precisa bater
+   **exatamente** com o cadastrado no console do provedor (Meta e Google recusam
+   divergência de um caractere). Se houver frontend, setar `WEB_APP_URL` para o
+   callback redirecionar em vez de devolver JSON.
+4. **Google Ads:** `GOOGLE_ADS_DEVELOPER_TOKEN` (segredo) e, se as contas
+   ficarem sob uma MCC, `GOOGLE_ADS_LOGIN_CUSTOMER_ID` (10 dígitos, sem hífen).
+   Ver **VAL-1** para o nível de acesso do token.
+5. **Tokens internos:** `INTERNAL_SERVICE_TOKEN` (salto `services/ai` → `apps/api`,
+   F1-T6; fail-closed se ausente) e `AI_INTERNAL_MCP_TOKEN` (bearer fixo dos MCP
+   servers de 1ª parte; se ausente é gerado no boot, o que **quebra entre
+   réplicas**).
+6. **Segredos de sessão:** `JWT_ACCESS_SECRET` fora do valor de exemplo.
+7. **Bancos:** `APP_DATABASE_URL` aponta para o `app_user` (sujeito a RLS) e
+   `MIGRATION_DATABASE_URL` para o owner — ver **OPS-2**.
+
+**Critérios de aceite:**
+- `GET /ready` responde 200 no `apps/api` e no `services/ai` (checa Postgres e
+  Redis de verdade).
+- Nenhum log de boot mencionando keyring de desenvolvimento.
+- Um fluxo OAuth completo grava `data_source_connections` + `data_source_credentials`
+  e o `SELECT *` da tabela de conexões **não** contém token.
+
+**Testes:** `pnpm test` e `test:e2e` continuam verdes (os testes usam os defaults
+de dev de propósito — a mudança é de ambiente, não de código).
+
+**Arquivos:** [.env.example](.env.example) ·
+[token-cipher.service.ts](apps/api/src/data-sources/token-cipher.service.ts) ·
+[providers.ts](apps/api/src/data-sources/providers.ts)
+
+---
+
+## OPS-2 — Rodar as migrations em produção (a `0006` exige superusuário)
+
+**Objetivo:** aplicar o schema com o event trigger que fecha o bypass de RLS
+pelos chunks do TimescaleDB.
+
+**Por que existe:** 🔒 o Postgres **não** ativa RLS nas tabelas-filhas de uma
+hypertable, e o Timescale **copia o GRANT** da hypertable para cada chunk novo.
+Sem o event trigger da `0006`, o `app_user` lê métricas de **todos os tenants**
+com um `SELECT` direto no chunk (`_timescaledb_internal._hyper_N_M_chunk`). Isso
+foi verificado na revisão da F2-T2, antes do fix.
+
+**Escopo:** execução das migrations + verificação de que o trigger existe e age.
+
+**Passos:**
+
+1. `MIGRATION_DATABASE_URL` precisa apontar para um papel **superusuário** —
+   `CREATE EVENT TRIGGER` não é permitido para papel comum. (O `app_user` da
+   aplicação continua sem privilégio nenhum a mais.)
+2. `pnpm --filter @crm-ia/api db:migrate`
+3. Confirme o trigger:
+   ```sql
+   SELECT evtname, evtenabled FROM pg_event_trigger WHERE evtname = 'crm_ia_revoke_chunk_access';
+   ```
+4. Confirme que ele **agiu** (ingerir uma janela cria chunk novo; o `app_user`
+   não pode ter ACL nele):
+   ```sql
+   SELECT c.relname, c.relacl FROM pg_class c
+   JOIN pg_namespace n ON n.oid = c.relnamespace
+   WHERE n.nspname = '_timescaledb_internal' AND c.relname LIKE '_hyper_%';
+   ```
+   Nenhuma linha pode listar `app_user`. Leitura/escrita **pela hypertable**
+   continua funcionando (o Postgres não checa ACL de filha na expansão por
+   herança).
+
+**Critérios de aceite:** o trigger existe, os chunks não têm ACL do `app_user`, e
+o e2e de isolamento passa contra o banco de produção-espelho.
+
+**Testes:** [etl.isolation.e2e-spec.ts](apps/api/test/etl.isolation.e2e-spec.ts) —
+cobre a regressão do bypass por chunk. Rode-o apontado para o ambiente novo antes
+de liberar tráfego.
+
+**Arquivos:** [0006_etl_metrics_timescale.sql](apps/api/drizzle/0006_etl_metrics_timescale.sql) ·
+[CLAUDE.md](CLAUDE.md) (seção F2-T2)
+
+---
+
+## OPS-3 — Ligar os agendadores e matricular as fontes
+
+**Objetivo:** sair da ingestão manual (`POST /etl/jobs`) para o pull periódico.
+
+**Por que existe:** os dois sweepers vêm **desligados por padrão** (`0`), de
+propósito: em dev e CI eles só criariam ruído. Em produção, sem ligar, o token
+expira sem renovar e nenhuma métrica entra sozinha.
+
+**Escopo:** configuração + matrícula das fontes. A matrícula ainda **não tem
+endpoint HTTP** (ver **FUP-2**), então hoje é chamada programática.
+
+**Passos:**
+
+1. `DATA_SOURCE_REFRESH_INTERVAL_SECONDS=300` — sweeper de refresh de token
+   (single-flight por lock Redis, execução estritamente por-tenant).
+2. `ETL_SCHEDULER_INTERVAL_SECONDS=300` — sweeper de ingestão.
+3. Matricular cada conta a ser puxada:
+   ```ts
+   await scheduler.enroll(tenantId, source, accountId, {
+     granularity: 'day',
+     intervalSeconds: 6 * 3600,
+     lookbackPeriods: 3, // re-puxa 3 dias: plataformas revisam métrica recente
+   });
+   ```
+   `lookbackPeriods > 1` é intencional e barato — a ingestão é idempotente.
+4. Confirme o agendamento no Redis: `ZRANGE etl:schedule 0 -1 WITHSCORES` e
+   `ZRANGE ds:refresh:schedule 0 -1 WITHSCORES`.
+
+**Critérios de aceite:** depois de um intervalo, `GET /etl/jobs` mostra jobs
+`succeeded` sem ninguém ter chamado o endpoint manual; `data_source_connections.refresh_at`
+avança sozinho.
+
+**Testes:** `runDue(now)` é chamável direto — ver
+[etl-scheduler.service.spec.ts](apps/api/src/etl/etl-scheduler.service.spec.ts) e
+[refresh-scheduler.service.spec.ts](apps/api/src/data-sources/refresh-scheduler.service.spec.ts).
+
+⚠️ **Trade-off conhecido:** perder o Redis órfã os agendamentos (o índice
+cross-tenant é o ZSET, não o Postgres). Reconciliação é **FUP-4**.
+
+**Arquivos:** [etl-scheduler.service.ts](apps/api/src/etl/etl-scheduler.service.ts) ·
+[refresh-scheduler.service.ts](apps/api/src/data-sources/refresh-scheduler.service.ts)
+
+---
+
+## VAL-1 — Validar o adapter Google Ads contra conta real 🔴
+
+**Objetivo:** confirmar contra uma conta de verdade tudo que hoje é suposição
+baseada em documentação pública.
+
+**Por que existe:** não havia MCP nem credencial de Google Ads no ambiente onde a
+F2-T4 foi escrita. Diferente do Meta (onde os nomes de métrica foram conferidos
+por MCP), **nenhum campo do Google foi visto numa resposta real** — só num
+servidor falso que segue a documentação. Este é o card de maior risco/retorno da
+lista: cada item abaixo é uma correção de uma linha se estiver errado.
+
+**Escopo:** uma ingestão real de janela curta + comparação com a UI do Google Ads.
+Sem mudança de arquitetura; correções pontuais no normalizer/adapter se necessário.
+
+**Passos:**
+
+1. **Cheque o nível de acesso do developer token** no Google Ads API Center:
+   - *Test account access*: só consulta contas de teste — serve para validar o
+     formato da resposta, **não** os números.
+   - *Basic*: 15.000 operações/dia ⇒ mantenha `GOOGLE_ADS_DAILY_OPERATIONS_BUDGET=15000`.
+   - *Standard*: praticamente ilimitado ⇒ **ponha `0`**, senão o contador barra
+     ingestão que a API aceitaria.
+2. **Confirme a versão da API.** `GOOGLE_ADS_BASE_URL` está em `v21`; o Google
+   descontinua versão ~1×/ano. Se a resposta vier `NOT_FOUND`/`INVALID_ARGUMENT`
+   de versão, é só trocar a env — nenhum código conhece a versão.
+3. **Conecte a conta** (fluxo da F2-T1, com token de `manager`):
+   ```
+   POST /data-sources/connections/google_ads/authorize   → devolve a URL de consentimento
+   (abrir no navegador, consentir)
+   GET  /data-sources/oauth/callback?...                 → grava conexão + cofre
+   GET  /data-sources/connections                        → confere status=active
+   ```
+   Se a conta estiver sob uma MCC e vier `USER_PERMISSION_DENIED`, falta
+   `GOOGLE_ADS_LOGIN_CUSTOMER_ID`.
+4. **Ingira uma janela curta** (1–2 dias, conta pequena):
+   ```
+   POST /etl/jobs
+   { "source": "google_ads", "accountId": "123-456-7890",
+     "windowStart": "<D-2>T00:00:00Z", "windowEnd": "<D-1>T00:00:00Z",
+     "granularity": "day" }
+   ```
+5. **🔴 Confira a tabela de unidades — é o item nº 1 deste card.** Compare com o
+   relatório da UI para o mesmo dia:
+   ```sql
+   SELECT metric, value, dimensions
+   FROM metric_points
+   WHERE tenant_id = '<uuid>' AND source = 'google_ads'
+     AND dimensions->>'level' = 'account'
+   ORDER BY metric;
+   ```
+   | Sintoma | Causa provável | Correção |
+   |---|---|---|
+   | `spend`/`cpc`/`cpm` 1.000.000× maior ou menor | campo não estava em micros | `transform` em `SCALAR_METRICS` |
+   | `ctr` 100× maior ou menor | a API devolveu percentual, não fração | trocar `toPercent` por `asIs` |
+   | `cost_per_action{all}` fora de escala | `costPerConversion` não é micros | idem |
+   Tudo isso vive **numa tabela só**, de propósito:
+   [google-ads.normalizer.ts](apps/api/src/etl/adapters/google-ads/google-ads.normalizer.ts).
+6. **Confira a consulta segmentada de conversões.** Se a API recusar
+   `segments.conversion_action_category` junto com `metrics.conversions`, o log
+   trará `EtlHttpError` 400. Plano B, nesta ordem: (a) trocar o segmento por
+   `segments.conversion_action` (resource name — id estável, mas exige mapear
+   id → rótulo depois); (b) desligar com `GOOGLE_ADS_CONVERSION_BREAKDOWN=false`
+   e ficar só com o agregado `all` até resolver.
+   Arquivo: [gaql.ts](apps/api/src/etl/adapters/google-ads/gaql.ts).
+7. **Confirme o formato do `retryDelay`** quando tomar um 429 real (ou force
+   com uma rajada). O parser aceita `"30s"` e número puro e busca a chave
+   **em qualquer profundidade**; se o Google mandar outro formato, o log dirá
+   `nova tentativa ... em <backoff exponencial>` em vez do tempo declarado.
+   Arquivo: `parseGoogleAdsRetryDelaySeconds` em
+   [google-ads.adapter.ts](apps/api/src/etl/adapters/google-ads/google-ads.adapter.ts).
+8. **Confirme o formato do customer id.** Hoje exigimos exatamente 10 dígitos
+   (`normalizeCustomerId`). Se aparecer conta legítima com outro tamanho, a
+   ingestão vira 400 no enfileiramento — relaxe o regex mantendo `^\d+$`
+   (a validação existe porque o id entra no **path** da URL).
+
+**Divergências ESPERADAS — não são bug:**
+- **Fuso:** `segments.date` é o dia local da conta, gravado como meia-noite UTC.
+  Conta fora de UTC tem deslocamento **constante**, não erro de agregação.
+- **Janela de atribuição:** conversões do Google mudam por dias após o fato — por
+  isso o scheduler re-puxa `lookbackPeriods`. Comparar D-1 com a UI pode divergir
+  e convergir depois.
+- **`actions{all}` ≠ soma de `actions{categoria}`** só se você somar errado:
+  `all` **contém** as categorias. Nunca some `actions` entre `action_type`.
+
+**Critérios de aceite:**
+- `spend`, `impressions`, `clicks`, `ctr`, `cpc` do nível `account` batem com a UI
+  do Google Ads para o mesmo dia (tolerância de arredondamento).
+- Conversões aparecem em `actions{all}` e, com o breakdown ligado, também por
+  categoria.
+- Nenhum `EtlHttpError` de 400 nos logs da janela.
+- `CLAUDE.md` atualizado: trocar a "nota honesta" da F2-T4 pelo que foi
+  **confirmado** e o que foi **corrigido**.
+
+**Testes:** se algum valor mudar, ajuste primeiro o fixture de
+[google-ads.e2e-spec.ts](apps/api/test/google-ads.e2e-spec.ts) e os asserts de
+[google-ads.normalizer.spec.ts](apps/api/src/etl/adapters/google-ads/google-ads.normalizer.spec.ts)
+— a correção deve nascer de um teste vermelho.
+
+**Fora de escopo:** qualquer escrita no Google Ads; descoberta automática de
+contas; breakdowns novos.
+
+---
+
+## VAL-2 — Validar o adapter Meta Ads contra conta real
+
+**Objetivo:** fechar as duas suposições que sobraram da F2-T3.
+
+**Por que existe:** o MCP validou os **nomes de métrica** e o formato do ad
+account id contra a conta real, mas **não** o envelope da resposta do Insights
+(`data`/`paging`/`actions`) nem o campo de bloqueio de BUC.
+
+**Escopo:** uma ingestão real de janela curta + observação de um bloqueio real.
+
+**Passos:**
+
+1. Conecte a conta (`POST /data-sources/connections/meta_ads/authorize`) e ingira
+   1–2 dias, como no VAL-1.
+2. Confira o envelope: paginação por cursor funcionando (log de "janela
+   INCOMPLETA" **não** deve aparecer numa conta pequena) e `actions` chegando
+   como lista de `{action_type, value}`.
+3. Confira a allowlist `META_ADS_CONVERSION_ACTIONS` contra os `action_type` que
+   a conta realmente produz — o default cobre os comuns, mas cada pixel nomeia os
+   seus. Um tipo fora da lista simplesmente não vira ponto (silencioso por design).
+4. **⚠️ A unidade de `estimated_time_to_regain_access`.** Tratamos como
+   **minutos** (documentação do Meta). Só aparece quando o Meta bloqueia de fato,
+   então não dá para forçar: quando acontecer, o log dirá
+   `BLOQUEADO pelo provedor — pausando Xs (BUC informou Ys)`. Compare com o tempo
+   real até destravar. Se for segundos, é uma linha em
+   [usage-headers.ts](apps/api/src/etl/usage-headers.ts) (`* 60`). O teto de
+   `ETL_RATE_LIMIT_MAX_PAUSE_SECONDS` limita o estrago enquanto isso.
+
+**Critérios de aceite:** números do nível `account` batendo com o Gerenciador de
+Anúncios; `CLAUDE.md` atualizado com o que foi confirmado.
+
+**Arquivos:** [meta-ads.adapter.ts](apps/api/src/etl/adapters/meta-ads/meta-ads.adapter.ts) ·
+[meta-insights.normalizer.ts](apps/api/src/etl/adapters/meta-ads/meta-insights.normalizer.ts)
+
+---
+
+## FUP-1 — Proxy BFF + UI de integrações
+
+**Objetivo:** tirar as conexões e a ingestão do "curl com token de manager".
+
+**Escopo:** proxies read-only no `apps/api` para o que hoje só existe no
+`services/ai` (credenciais de Meta/Runrun.it, servers MCP) + tela em
+`apps/web/(app)/integrations` listando conexões, status, `last_error` e botão de
+conectar/reconectar. Ingestão manual e matrícula de agendamento entram na mesma
+tela.
+
+**Por que existe:** deferido desde a F1-T5 e repetido em F1-T6, F2-T1, T3 e T4.
+É o que falta para um usuário não-técnico usar o módulo.
+
+**Restrições:** o browser **nunca** fala com o `apps/api` (regra da F0-T8) —
+Server Actions + Route Handler, cookie httpOnly. O `tenantId` sai sempre do
+`TenantContextService`, nunca de query/body.
+
+**Critérios de aceite:** conectar uma conta ponta a ponta pelo navegador, sem
+token no cliente; teste de isolamento provando que a listagem é escopada.
+
+---
+
+## FUP-2 — Auto-enroll das conexões + descoberta de contas
+
+**Objetivo:** conectar uma conta e ela passar a ser ingerida sozinha.
+
+**Escopo:** (a) endpoint/serviço de matrícula (hoje `enroll` só é chamável em
+código); (b) descoberta das contas de mídia do provedor — `/me/adaccounts` no
+Meta, `listAccessibleCustomers`/`customer_client` no Google; (c) mapear **ad
+account → conexão** (hoje, com >1 conexão ativa do mesmo provider, o adapter usa
+a de `lastRefreshedAt` mais recente e loga um aviso).
+
+**Por que existe:** sem isso, cada conta nova exige intervenção manual, e um
+tenant com duas conexões do mesmo provider tem comportamento "a mais recente
+ganha", que é razoável mas não é escolha do usuário.
+
+**Arquivos:** `loadActiveByProvider` em
+[data-source-connections.service.ts](apps/api/src/data-sources/data-source-connections.service.ts)
+
+---
+
+## FUP-3 — Catálogo de nomes de entidade
+
+**Objetivo:** mostrar "Black Friday 2026" no dashboard em vez de `23851234567890123`.
+
+**Por que existe:** 🔒 nome **não** vira dimensão de propósito — `dimensions` entra
+no hash de idempotência, e renomear uma campanha forkaria a série em duas,
+órfãando o histórico. A solução é uma tabela lateral `id → nome` (com validade),
+resolvida na leitura.
+
+**Escopo:** tabela `entity_catalog` (tenant_id + RLS, padrão de `projects`),
+preenchida por uma consulta barata por janela (`campaign.name` no Google,
+`campaign_name` no Meta) e um `JOIN` na API de dashboards.
+
+**Critérios de aceite:** renomear uma campanha na plataforma **não** cria série
+nova; o dashboard mostra o nome atual e o histórico continua inteiro.
+
+---
+
+## FUP-4 — Robustez de cota, agendamento e alerta
+
+**Objetivo:** fechar os trade-offs assumidos e documentados nos cards.
+
+**Escopo (itens independentes, podem virar cards separados):**
+
+1. **`rateScope: DEVELOPER` do Google.** Quando o erro de cota diz que o bloqueio
+   é do developer token (não da conta), pausar só aquele tenant não adianta —
+   todos vão bater na mesma parede. Opção: queimar o orçamento diário global.
+2. **Fatiar o orçamento diário por tenant.** Hoje `etl:ops:{source}:{dia}` é uma
+   chave **global** (a cota é do developer token, que é um só) — um tenant pode
+   consumir o dia dos outros.
+3. **Reconciliação dos ZSETs.** Perder o Redis órfã agendamentos de refresh e de
+   ETL. Um job periódico que re-semeia o ZSET a partir do Postgres resolve.
+4. **Entrega real do alerta de conexão quebrada.** Hoje falha de refresh grava
+   `status=error` + `last_error` e publica `datasource.connection.broken` no bus —
+   mas **ninguém consome** o evento. Falta o consumidor que notifica.
+5. **Marcar conexão quebrada a partir do ETL.** Token revogado (code 190 no Meta,
+   `AuthenticationError` no Google) hoje só falha o job; o keepalive diário da
+   F2-T1 é que detecta. Antecipar isso encurta o tempo de reação.
+
+**Arquivos:** [operation-budget.service.ts](apps/api/src/etl/operation-budget.service.ts) ·
+[data-source-refresh.service.ts](apps/api/src/data-sources/data-source-refresh.service.ts)
+
+---
+
+## Referência rápida — endpoints usados nos cards
+
+| Ação | Método | Rota | Papel |
+|---|---|---|---|
+| Iniciar OAuth de uma fonte | POST | `/data-sources/connections/:provider/authorize` | manager |
+| Callback do provedor | GET | `/data-sources/oauth/callback` | público |
+| Listar conexões | GET | `/data-sources/connections` | user |
+| Forçar refresh de token | POST | `/data-sources/connections/:id/refresh` | manager |
+| Remover conexão | DELETE | `/data-sources/connections/:id` | admin |
+| Fontes disponíveis | GET | `/etl/sources` | user |
+| Enfileirar ingestão | POST | `/etl/jobs` | manager |
+| Ver jobs | GET | `/etl/jobs` | user |
+| Ler métricas | GET | `/etl/metrics` | user |
+
+Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc`
+(os dois últimos ainda **sem adapter de ETL** — cards seguintes).
