@@ -9,6 +9,7 @@ export { folders } from './folders';
 export { EMBEDDING_DIMENSIONS, memories, memoryConsent } from './memory';
 export { memberships } from './memberships';
 export { messageRoleEnum, messages } from './messages';
+export { projectMetricSources } from './metric-scopes';
 export {
   etlJobStatusEnum,
   etlJobs,

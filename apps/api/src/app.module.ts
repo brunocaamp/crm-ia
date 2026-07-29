@@ -18,6 +18,7 @@ import { HealthModule } from './health/health.module';
 import { InternalModule } from './internal/internal.module';
 import { LoggerModule } from './logger/logger.module';
 import { MemoryModule } from './memory/memory.module';
+import { MetricsModule } from './metrics/metrics.module';
 import { ProjectsModule } from './projects/projects.module';
 import { TenantsModule } from './tenants/tenants.module';
 
@@ -32,6 +33,7 @@ import { TenantsModule } from './tenants/tenants.module';
     ConversationsModule,
     DataSourcesModule,
     EtlModule,
+    MetricsModule,
     MemoryModule,
     TenantsModule,
     HealthModule,

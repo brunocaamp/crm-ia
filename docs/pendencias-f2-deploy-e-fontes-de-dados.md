@@ -1,8 +1,8 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados (F2-T1 → F2-T4) funcionarem de verdade fora do ambiente de
-desenvolvimento.
+fontes de dados e a leitura delas (F2-T1 → F2-T7) funcionarem de verdade fora do
+ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
 que **não pôde ser validado** porque não havia credencial real no ambiente. Cada
@@ -29,6 +29,7 @@ de aceite, testes — para ser pego **um por vez**.
 | Adapter Google Ads (F2-T4) | Implementado; **nada validado contra conta real** |
 | Adapter Instagram Insights (F2-T5) | Implementado; **nada validado contra conta real** |
 | Adapter Google Search Console (F2-T6) | Implementado; **nada validado contra propriedade real** |
+| Camada semântica de métricas (F2-T7) | Implementada; **ROAS definido mas indisponível** (nada emite `revenue` — ver `FUP-5`) |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
 
@@ -125,11 +126,14 @@ foi verificado na revisão da F2-T2, antes do fix.
    herança).
 
 **Critérios de aceite:** o trigger existe, os chunks não têm ACL do `app_user`, e
-o e2e de isolamento passa contra o banco de produção-espelho.
+os e2e de isolamento passam contra o banco de produção-espelho.
 
 **Testes:** [etl.isolation.e2e-spec.ts](apps/api/test/etl.isolation.e2e-spec.ts) —
-cobre a regressão do bypass por chunk. Rode-o apontado para o ambiente novo antes
-de liberar tráfego.
+cobre a regressão do bypass por chunk — e
+[metrics-semantic.isolation.e2e-spec.ts](apps/api/test/metrics-semantic.isolation.e2e-spec.ts),
+que cobre a `0007` (`project_metric_sources`, sem exigência de superusuário) e o
+resultado das consultas agregadas. Rode os dois apontados para o ambiente novo
+antes de liberar tráfego.
 
 **Arquivos:** [0006_etl_metrics_timescale.sql](apps/api/drizzle/0006_etl_metrics_timescale.sql) ·
 [CLAUDE.md](CLAUDE.md) (seção F2-T2)
@@ -535,6 +539,74 @@ nova; o dashboard mostra o nome atual e o histórico continua inteiro.
 
 ---
 
+## FUP-5 — Ingerir receita e ligar o ROAS 🔴
+
+**Objetivo:** fazer o ROAS sair do catálogo e virar número.
+
+**Por que existe:** a camada semântica (F2-T7) **já define** `roas = revenue /
+spend`, mas nenhum adapter ingere valor de conversão — a F2-T3 e a F2-T4 pararam
+em `actions`/`cost_per_action`. Como a disponibilidade é derivada da interseção
+das fontes dos componentes, `revenue` sem fonte deixa o ROAS marcado
+`available: false` e a consulta devolve `null` + aviso. **Nada precisa mudar no
+registro:** basta um adapter emitir a medida `revenue`.
+
+**Escopo:**
+
+1. **Meta Ads** ([meta-insights.normalizer.ts](apps/api/src/etl/adapters/meta-ads/meta-insights.normalizer.ts)):
+   pedir `action_values` no `fields` e normalizar para `revenue` com dimensão
+   `action_type`, exatamente como `actions` já faz (mesma allowlist
+   `META_ADS_CONVERSION_ACTIONS`). Valem as regras da F2-T3: valor ausente é
+   **omitido, nunca 0**; só IDs viram dimensão.
+2. **Google Ads** ([google-ads.normalizer.ts](apps/api/src/etl/adapters/google-ads/google-ads.normalizer.ts)):
+   `metrics.conversionsValue` → `revenue` com `action_type: 'all'`, seguindo o
+   par que já existe (`conversions` → `actions{all}`). ⚠️ Conferir se vem em
+   micros — a tabela de unidades da F2-T4 é o primeiro ponto a checar.
+3. Nenhuma migration, nenhuma mudança no registro de métricas nem no builder de
+   consulta: `revenue` já está declarada com `sources: []`. Trocar por
+   `[meta_ads, google_ads]` é a única linha do card em `metrics/`.
+
+**Critérios de aceite:** `GET /metrics/catalog` mostra `roas.available: true`;
+`POST /metrics/timeseries` de `roas` com `action_type` fixado devolve número;
+o ROAS de uma janela é `soma(revenue)/soma(spend)`, **não** a média dos ROAS
+diários (a regra da F2-T7 vale de graça, porque o caminho é o mesmo).
+
+**Testes:** normalização do `action_values`/`conversionsValue`; e2e da F2-T7 com
+`revenue` no seed provando ROAS agregado corretamente.
+
+**⚠️ Atenção:** `revenue` NÃO deve ser somada entre `action_type` (mesma
+sobreposição de tipos da F2-T3) — a exigência `requiresDimension` já está
+declarada e cobre isso.
+
+---
+
+## FUP-6 — Moeda e fuso das séries
+
+**Objetivo:** tirar duas ressalvas honestas do caminho do dashboard.
+
+**Por que existe:** a F2-T7 documenta as duas, mas não pode resolvê-las na
+leitura — a informação não foi ingerida.
+
+**Escopo:**
+
+1. **Moeda.** `spend` de contas em moedas diferentes é somado sem conversão. A
+   F2-T1 não coleta `currency` da conta. Passos: guardar a moeda na conexão
+   (`account_currency` do Meta, `customer.currency_code` do Google), propagá-la
+   como dimensão ou coluna, e decidir a política (recusar somar moedas
+   diferentes **ou** converter com taxa datada — nunca somar em silêncio).
+2. **Fuso.** Os pontos são meia-noite UTC carimbada sobre o **dia local da
+   conta** (F2-T3/T5/T6): deslocamento constante, não erro de agregação. Semana
+   e mês da camada semântica herdam isso. Resolver exige ler o timezone da conta
+   e decidir se a série é normalizada na ingestão ou na leitura.
+
+**Critérios de aceite:** somar contas de moedas diferentes vira erro explícito
+ou conversão auditável; o dia de uma conta fora de UTC bate com a UI da
+plataforma.
+
+**Arquivos:** [metric-registry.ts](apps/api/src/metrics/registry/metric-registry.ts)
+(as notas de `spend`) · [data-sources.ts](apps/api/src/db/schema/data-sources.ts)
+
+---
+
 ## Referência rápida — endpoints usados nos cards
 
 | Ação | Método | Rota | Papel |
@@ -547,7 +619,12 @@ nova; o dashboard mostra o nome atual e o histórico continua inteiro.
 | Fontes disponíveis | GET | `/etl/sources` | user |
 | Enfileirar ingestão | POST | `/etl/jobs` | manager |
 | Ver jobs | GET | `/etl/jobs` | user |
-| Ler métricas | GET | `/etl/metrics` | user |
+| Ler pontos crus (conferência) | GET | `/etl/metrics` | user |
+| Catálogo de métricas ("Explain") | GET | `/metrics/catalog[/:metric]` | user |
+| Série temporal | POST | `/metrics/timeseries` | user |
+| Breakdown por dimensão | POST | `/metrics/breakdown` | user |
+| Comparação entre períodos | POST | `/metrics/compare` | user |
+| Fontes de um projeto | GET/PUT/DELETE | `/projects/:id/metric-sources` | user / manager / manager |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
 quatro já com adapter de ETL (F2-T3 → F2-T6).
