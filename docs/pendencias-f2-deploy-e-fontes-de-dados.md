@@ -1,7 +1,7 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados e a leitura delas (F2-T1 → F2-T8) funcionarem de verdade fora do
+fontes de dados e a leitura delas (F2-T1 → F2-T9) funcionarem de verdade fora do
 ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
@@ -31,8 +31,9 @@ de aceite, testes — para ser pego **um por vez**.
 | Adapter Google Search Console (F2-T6) | Implementado; **nada validado contra propriedade real** |
 | Camada semântica de métricas (F2-T7) | Implementada; **ROAS definido mas indisponível** (nada emite `revenue` — ver `FUP-5`) |
 | API de dashboards (F2-T8) | Implementada; cache Redis por painel com **TTL fixo, sem invalidação ativa** quando o ETL grava dado novo |
+| UI de dashboards em `/dados` (F2-T9) | Implementada; **nunca renderizou dado real** — todo teste usa Server Action mockada (ver `VAL-5`) |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
-| UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
+| UI / proxy BFF para **conexões e ingestão** | **Não existe** — vincular conta a projeto e enfileirar ETL ainda é HTTP direto no `apps/api` (ver `FUP-1`) |
 
 ---
 
@@ -459,6 +460,46 @@ atualizado com o que foi confirmado.
 
 ---
 
+## VAL-5 — Ver a UI de dashboards com dado real
+
+**Objetivo:** conferir a tela `/dados` (F2-T9) com número que veio de plataforma,
+não de mock.
+
+**Por que existe:** a UI é testada com `render` + `axe` e as **Server Actions
+mockadas** — o que prova a composição do lote, os estados e a acessibilidade, mas
+não que o número renderizado é o certo. Depende do `OPS-3` (agendadores ligados e
+fontes matriculadas) e do vínculo em `project_metric_sources`.
+
+**Passos:**
+1. Vincule pelo menos uma conta ao projeto:
+   `PUT /projects/:id/metric-sources` com `{sources:[{source,accountId}]}`.
+   Sem vínculo a tela mostra o vazio **de propósito** (fail-closed da F2-T7) —
+   esse é o primeiro caminho a conferir, e não é erro.
+2. Abra `/dados`, escolha o projeto e compare os KPIs com o `POST /metrics/value`
+   equivalente (o painel manda exatamente os mesmos parâmetros, mais o `source` e
+   o `level` que a tela fixa).
+3. Confira os três vazios distintos: projeto sem vínculo · canal sem conta
+   naquele projeto · sem dado no período. Nenhum pode aparecer como `0`.
+4. Ligue e desligue "Comparar com o período anterior" e confirme no log do
+   `apps/api` que o lote muda de 36 para 22 idas ao banco (`compare` → `value`).
+5. Repita o mesmo filtro em seguida: com o cache da F2-T8 quente, a segunda
+   chamada não deve tocar o Postgres.
+
+**Divergências ESPERADAS — não são bug:**
+- **Investimento sem símbolo de moeda** (`1.234,56`, não `R$ 1.234,56`): não
+  gravamos a moeda da conta — ver `FUP-6`.
+- **Dia deslocado** em relação à UI do provedor: a data local da conta é gravada
+  como meia-noite UTC (F2-T3/T5/T6).
+
+**Critérios de aceite:** KPI da tela == `POST /metrics/value` com os mesmos
+parâmetros, nos quatro canais que tiverem conta vinculada; os três vazios
+distinguíveis; nenhum erro no console do browser.
+
+**Arquivos:** [dashboard-panels.ts](apps/web/src/lib/dashboard-panels.ts) ·
+[dashboard-workspace.tsx](apps/web/src/components/dados/dashboard-workspace.tsx)
+
+---
+
 ## FUP-1 — Proxy BFF + UI de integrações
 
 **Objetivo:** tirar as conexões e a ingestão do "curl com token de manager".
@@ -470,7 +511,10 @@ conectar/reconectar. Ingestão manual e matrícula de agendamento entram na mesm
 tela.
 
 **Por que existe:** deferido desde a F1-T5 e repetido em F1-T6, F2-T1, T3 e T4.
-É o que falta para um usuário não-técnico usar o módulo.
+É o que falta para um usuário não-técnico usar o módulo. A F2-T9 fechou o lado da
+**leitura** (`/dados` mostra os números), mas a tela manda o usuário "vincular em
+Fontes de dados" e essa tela ainda não existe — vincular conta a projeto
+(`PUT /projects/:id/metric-sources`) e conectar OAuth continuam por HTTP direto.
 
 **Restrições:** o browser **nunca** fala com o `apps/api` (regra da F0-T8) —
 Server Actions + Route Handler, cookie httpOnly. O `tenantId` sai sempre do
@@ -598,6 +642,9 @@ leitura — a informação não foi ingerida.
    (`account_currency` do Meta, `customer.currency_code` do Google), propagá-la
    como dimensão ou coluna, e decidir a política (recusar somar moedas
    diferentes **ou** converter com taxa datada — nunca somar em silêncio).
+   É por causa disso que a UI da F2-T9 mostra `1.234,56` **sem símbolo**:
+   escrever "R$" inventaria o dado. Resolvido isto, `formatMetricValue`
+   (`apps/web/src/lib/metric-format.ts`) passa a formatar com a moeda de verdade.
 2. **Fuso.** Os pontos são meia-noite UTC carimbada sobre o **dia local da
    conta** (F2-T3/T5/T6): deslocamento constante, não erro de agregação. Semana
    e mês da camada semântica herdam isso. Resolver exige ler o timezone da conta
@@ -634,4 +681,5 @@ plataforma.
 | Lote de painéis (dashboard, com cache) | POST | `/dashboards/query` | user |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
-quatro já com adapter de ETL (F2-T3 → F2-T6).
+quatro já com adapter de ETL (F2-T3 → F2-T6) e uma seção na UI de `/dados`
+(F2-T9), sempre com `source` e `level` fixados no painel.

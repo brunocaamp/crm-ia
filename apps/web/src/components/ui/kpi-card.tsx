@@ -6,8 +6,24 @@ import { Card, CardContent, CardHeader } from './card';
 
 type KpiDelta = {
   value: string;
+  /** Sentido do numero: define a seta. */
   direction: 'up' | 'down';
+  /**
+   * Significado da variacao: define a COR. Default = o sentido (subir e bom).
+   * Existe porque as duas coisas nao andam sempre juntas — em `position` (menor
+   * e melhor) e em custo por clique, subir e piorar; em investimento, subir nao
+   * e bom nem ruim (`neutral`). Sem isso a tela pinta de verde uma piora.
+   */
+  tone?: 'positive' | 'negative' | 'neutral';
+  /** Referencial da comparacao, lido so por leitor de tela (ex.: "vs. periodo anterior"). */
+  label?: string;
 };
+
+const deltaToneClass = {
+  positive: 'text-success',
+  negative: 'text-destructive',
+  neutral: 'text-muted-foreground',
+} as const;
 
 type KpiCardProps = Omit<React.ComponentProps<typeof Card>, 'children'> & {
   label: string;
@@ -56,7 +72,7 @@ function KpiCard({
               <span
                 className={cn(
                   'inline-flex items-center gap-1 text-sm font-medium',
-                  delta.direction === 'up' ? 'text-success' : 'text-destructive',
+                  deltaToneClass[delta.tone ?? (delta.direction === 'up' ? 'positive' : 'negative')],
                 )}
               >
                 {delta.direction === 'up' ? (
@@ -65,6 +81,7 @@ function KpiCard({
                   <TrendingDown className="size-4" aria-hidden="true" />
                 )}
                 {delta.value}
+                {delta.label ? <span className="sr-only"> {delta.label}</span> : null}
               </span>
             ) : null}
           </div>

@@ -30,6 +30,27 @@ export const NegativeDelta: Story = {
   },
 };
 
+// A seta segue o numero, a cor segue o significado. Subir a posicao media na
+// busca e PIORAR: seta pra cima, cor destrutiva.
+export const ToneOverride: Story = {
+  args: {
+    label: 'Posicao media (Search Console)',
+    value: '5,8',
+    icon: Activity,
+    delta: { value: '+2,6', direction: 'up', tone: 'negative', label: 'vs. periodo anterior' },
+  },
+};
+
+// Investir mais nao e melhora nem piora — pintar de verde seria mentira.
+export const ToneNeutral: Story = {
+  args: {
+    label: 'Investimento',
+    value: '12.480,00',
+    icon: DollarSign,
+    delta: { value: '+8,2%', direction: 'up', tone: 'neutral', label: 'vs. periodo anterior' },
+  },
+};
+
 export const Loading: Story = {
   args: { label: 'Usuarios ativos', value: '—', icon: Users, loading: true },
 };

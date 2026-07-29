@@ -22,6 +22,41 @@ describe('KpiCard', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Falha ao carregar');
   });
 
+  // A seta segue o numero; a cor segue o significado. E o caso de `position`,
+  // em que subir e piorar — sem isto a tela pinta de verde uma queda de ranking.
+  it('paints an up delta as destructive when the tone says it is a regression', () => {
+    render(
+      <KpiCard
+        label="Posicao media"
+        value="5,8"
+        delta={{ value: '+2,6', direction: 'up', tone: 'negative' }}
+      />,
+    );
+    expect(screen.getByText('+2,6').closest('span')).toHaveClass('text-destructive');
+  });
+
+  it('keeps a neutral delta muted (spend going up is neither good nor bad)', () => {
+    render(
+      <KpiCard
+        label="Investimento"
+        value="1.200,00"
+        delta={{ value: '+8,2%', direction: 'up', tone: 'neutral' }}
+      />,
+    );
+    expect(screen.getByText('+8,2%').closest('span')).toHaveClass('text-muted-foreground');
+  });
+
+  it('exposes the comparison reference to screen readers', () => {
+    render(
+      <KpiCard
+        label="Cliques"
+        value="1.204"
+        delta={{ value: '+4,0%', direction: 'up', label: 'em relacao ao periodo anterior' }}
+      />,
+    );
+    expect(screen.getByText('em relacao ao periodo anterior')).toHaveClass('sr-only');
+  });
+
   it('has no accessibility violations', async () => {
     const { container } = render(
       <KpiCard label="Receita" value="R$ 12.4k" delta={{ value: '-3,1%', direction: 'down' }} />,
