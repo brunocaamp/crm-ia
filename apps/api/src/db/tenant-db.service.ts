@@ -23,10 +23,24 @@ const appDatabaseUrl =
 export class TenantDbService implements OnModuleDestroy {
   private readonly pool: Pool;
   private readonly db: NodePgDatabase<typeof schema>;
+  private queryCounter = 0;
 
   constructor() {
     this.pool = new Pool({ connectionString: appDatabaseUrl });
     this.db = drizzle(this.pool, { schema });
+  }
+
+  // Contador de transacoes abertas por withTenant — nao filtra nada, e so
+  // observabilidade. Existe para o e2e de dashboards (F2-T8) provar "numero
+  // controlado de queries" sem mockar Postgres: withTenant e o UNICO canal de
+  // acesso a dado do projeto, entao contar chamadas a ele e contar idas reais
+  // ao banco.
+  get queryCount(): number {
+    return this.queryCounter;
+  }
+
+  resetQueryCount(): void {
+    this.queryCounter = 0;
   }
 
   // Unico caminho de leitura/escrita. Abre transacao, seta app.current_tenant
@@ -39,6 +53,7 @@ export class TenantDbService implements OnModuleDestroy {
     if (!UUID_RE.test(tenantId)) {
       throw new Error(`tenantId invalido (esperado uuid): ${tenantId}`);
     }
+    this.queryCounter++;
     return this.db.transaction(async (tx) => {
       await tx.execute(
         sql`SELECT set_config('app.current_tenant', ${tenantId}, true)`,

@@ -53,6 +53,17 @@ export class MetricsController {
     }
   }
 
+  // Shape "value" (F2-T8): so o total, sem serie/comparacao — o formato mais
+  // barato para um card de KPI (uma so ida ao banco, contra as duas de
+  // timeseries/breakdown/compare).
+  @Post('value')
+  @HttpCode(HttpStatus.OK)
+  async value(@Body() dto: MetricQueryBaseDto) {
+    const tenantId = this.tenantContext.getTenantId();
+    const options = await this.scopeFor(tenantId, dto);
+    return this.guard(() => this.metrics.value(tenantId, { ...dto }, options));
+  }
+
   @Post('timeseries')
   @HttpCode(HttpStatus.OK)
   async timeseries(@Body() dto: TimeseriesQueryDto) {

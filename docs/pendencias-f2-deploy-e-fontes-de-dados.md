@@ -1,7 +1,7 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados e a leitura delas (F2-T1 → F2-T7) funcionarem de verdade fora do
+fontes de dados e a leitura delas (F2-T1 → F2-T8) funcionarem de verdade fora do
 ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
@@ -30,6 +30,7 @@ de aceite, testes — para ser pego **um por vez**.
 | Adapter Instagram Insights (F2-T5) | Implementado; **nada validado contra conta real** |
 | Adapter Google Search Console (F2-T6) | Implementado; **nada validado contra propriedade real** |
 | Camada semântica de métricas (F2-T7) | Implementada; **ROAS definido mas indisponível** (nada emite `revenue` — ver `FUP-5`) |
+| API de dashboards (F2-T8) | Implementada; cache Redis por painel com **TTL fixo, sem invalidação ativa** quando o ETL grava dado novo |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para conexões e ingestão | **Não existe** — hoje tudo por HTTP direto no `apps/api` |
 
@@ -133,7 +134,11 @@ cobre a regressão do bypass por chunk — e
 [metrics-semantic.isolation.e2e-spec.ts](apps/api/test/metrics-semantic.isolation.e2e-spec.ts),
 que cobre a `0007` (`project_metric_sources`, sem exigência de superusuário) e o
 resultado das consultas agregadas. Rode os dois apontados para o ambiente novo
-antes de liberar tráfego.
+antes de liberar tráfego. [dashboards.e2e-spec.ts](apps/api/test/dashboards.e2e-spec.ts)
+(F2-T8) cobre um isolamento **diferente dos três**: o cache Redis por painel —
+prova que dois tenants com parâmetros idênticos nunca leem o número um do outro
+mesmo com o cache do outro já quente (não depende de RLS/superusuário, mas vale
+rodar contra o Redis de produção-espelho pela mesma razão).
 
 **Arquivos:** [0006_etl_metrics_timescale.sql](apps/api/drizzle/0006_etl_metrics_timescale.sql) ·
 [CLAUDE.md](CLAUDE.md) (seção F2-T2)
@@ -621,10 +626,12 @@ plataforma.
 | Ver jobs | GET | `/etl/jobs` | user |
 | Ler pontos crus (conferência) | GET | `/etl/metrics` | user |
 | Catálogo de métricas ("Explain") | GET | `/metrics/catalog[/:metric]` | user |
+| KPI (só o total do período) | POST | `/metrics/value` | user |
 | Série temporal | POST | `/metrics/timeseries` | user |
 | Breakdown por dimensão | POST | `/metrics/breakdown` | user |
 | Comparação entre períodos | POST | `/metrics/compare` | user |
 | Fontes de um projeto | GET/PUT/DELETE | `/projects/:id/metric-sources` | user / manager / manager |
+| Lote de painéis (dashboard, com cache) | POST | `/dashboards/query` | user |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
 quatro já com adapter de ETL (F2-T3 → F2-T6).

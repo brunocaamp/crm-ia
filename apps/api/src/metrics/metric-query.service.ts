@@ -68,6 +68,11 @@ export interface CompareResult extends ResultBase {
   deltaPercent: number | null;
 }
 
+export interface ValueResult extends ResultBase, MetricValue {
+  from: string;
+  to: string;
+}
+
 export interface Period {
   from: Date;
   to: Date;
@@ -149,6 +154,26 @@ export class MetricQueryService {
     // Sem GROUP BY o Postgres sempre devolve uma linha, mesmo com zero pontos;
     // o fallback cobre so o caso degenerado.
     return row ? this.toValue(plan, row) : EMPTY_VALUE(plan);
+  }
+
+  // Shape "value" (F2-T8): so o total do periodo, sem serie nem periodo
+  // anterior. E o formato de um card de KPI — pedir `timeseries`/`compare`
+  // pra isso computaria buckets/janela anterior que a UI nem usa, o que vai
+  // contra o proprio motivo do card de dashboards existir (queries a mais).
+  async value(
+    tenantId: string,
+    request: MetricQueryRequest,
+    options: QueryOptions = {},
+  ): Promise<ValueResult> {
+    const plan = planQuery({ ...request, breakdown: undefined }, options);
+    const value = await this.total(tenantId, plan);
+    return {
+      metric: plan.metric,
+      from: plan.from.toISOString(),
+      to: plan.to.toISOString(),
+      warnings: plan.warnings,
+      ...value,
+    };
   }
 
   async timeseries(
