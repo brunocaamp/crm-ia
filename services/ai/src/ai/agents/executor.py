@@ -142,6 +142,14 @@ class AgentExecutor:
             error: str | None = None,
             reason: StopReason | None = None,
         ) -> AgentRunResponse:
+            # `observation` e ligado pelo `with` abaixo; todo caminho que chama
+            # `done` esta dentro dele (o desfecho vai para o trace antes de fechar).
+            observation.record_result(
+                status=status,
+                reason=reason,
+                cost_usd=round(usage.cost_usd, 6),
+                iterations=usage.iterations,
+            )
             return AgentRunResponse(
                 run_id=run_id,
                 agent=agent.name,
@@ -157,7 +165,9 @@ class AgentExecutor:
                 ),
             )
 
-        with observe_agent_run(agent_name=agent.name, run_id=run_id, tenant_id=tenant_id):
+        with observe_agent_run(
+            agent_name=agent.name, run_id=run_id, tenant_id=tenant_id
+        ) as observation:
             try:
                 async with asyncio.timeout(limits.timeout_seconds):
                     while True:

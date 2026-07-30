@@ -1,7 +1,7 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados e a leitura delas (F2-T1 → F2-T10) funcionarem de verdade fora do
+fontes de dados e a leitura delas (F2-T1 → F2-T11) funcionarem de verdade fora do
 ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
@@ -32,7 +32,8 @@ de aceite, testes — para ser pego **um por vez**.
 | Camada semântica de métricas (F2-T7) | Implementada; **ROAS definido mas indisponível** (nada emite `revenue` — ver `FUP-5`) |
 | API de dashboards (F2-T8) | Implementada; cache Redis por painel com **TTL fixo, sem invalidação ativa** quando o ETL grava dado novo |
 | UI de dashboards em `/dados` (F2-T9) | Implementada; **nunca renderizou dado real** — todo teste usa Server Action mockada (ver `VAL-5`) |
-| MCP interno de métricas (F2-T10) | Implementado e testado ponta a ponta com `apps/api` real (e2e) e falso (pytest); **nenhum agente usa as tools ainda** — o agente "Explain this metric" é card próprio (ver `FUP-7`) |
+| MCP interno de métricas (F2-T10) | Implementado e testado ponta a ponta com `apps/api` real (e2e) e falso (pytest) |
+| Agente "Explain this metric" (F2-T11) | Implementado; **nunca rodou contra LLM real** — todo teste usa modelo scriptado (ver `VAL-6`), e **não há ponto de entrada na UI** (ver `FUP-7`) |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para **conexões e ingestão** | **Não existe** — vincular conta a projeto e enfileirar ETL ainda é HTTP direto no `apps/api` (ver `FUP-1`) |
 
@@ -501,6 +502,53 @@ distinguíveis; nenhum erro no console do browser.
 
 ---
 
+## VAL-6 — Rodar o agente "Explain this metric" com LLM real
+
+**Objetivo:** ver se a explicação que sai é **útil** — não só estruturalmente
+válida.
+
+**Por que existe:** a F2-T11 é testada com o modelo scriptado (`FakeAdapter`).
+Isso prova a mecânica inteira (investiga com mais de uma tool pelo caminho real,
+os números vêm das ferramentas, o cost cap corta, o cache não recomputa, o 400 do
+`apps/api` volta com a razão), mas o **roteiro é nosso**: nenhum modelo de
+verdade decidiu qual ferramenta chamar. O que só aparece com LLM real é se o
+prompt de fato leva o modelo a investigar em vez de responder de primeira, e
+quantas iterações uma explicação decente custa.
+
+**Passos:**
+1. Configure uma chave de provedor (`OPENAI_API_KEY` ou `OPENROUTER_API_KEY`) e,
+   se quiser ver o trace, as `LANGFUSE_*`. Depende do `OPS-3` (dado real na
+   série) e de um vínculo em `project_metric_sources`.
+2. Pegue uma variação real na tela `/dados` e mande o mesmo recorte:
+   ```bash
+   curl -X POST localhost:8000/v1/agents/explain_metric/run \
+     -H 'X-Tenant-Id: <uuid>' -H 'content-type: application/json' \
+     -d '{"input":{"metric":"cpa","period_from":"2026-06-01","period_to":"2026-07-01",
+          "project_id":"<uuid>","source":"meta_ads",
+          "filters":{"level":"account","action_type":"lead"},
+          "current_value":32.0,"previous_value":20.0}}'
+   ```
+3. Confira no Langfuse: quantas iterações, quais ferramentas, custo do run.
+   Compare com o `cost_cap_usd` — se ele estourar sempre, o teto está errado
+   (ou o prompt está fazendo o modelo passear).
+4. **Confira cada número do `summary`** contra `POST /metrics/compare` e
+   `POST /metrics/breakdown` com os mesmos parâmetros. Número que não aparece em
+   nenhuma resposta de ferramenta é alucinação — e aí o problema é o prompt.
+5. Repita a mesma pergunta: a segunda deve voltar `"cached": true` sem custo.
+
+**O que ajustar conforme o resultado:** `AI_EXPLAIN_METRIC_MODEL` (o `balanced`
+pode não dar conta da investigação), `AI_EXPLAIN_METRIC_COST_CAP_USD` e o
+`max_iterations` do agente. Nenhum deles exige mudar código.
+
+**Critérios de aceite:** a explicação cita só números que apareceram em
+resultado de ferramenta; os `warnings` da F2-T7 aparecem em `caveats`; o run cabe
+no cost cap; a repetição vem do cache.
+
+**Arquivos:** [explain_metric.py](services/ai/src/ai/agents/builtin/explain_metric.py)
+(prompt e limites) · [.env.example](.env.example)
+
+---
+
 ## FUP-1 — Proxy BFF + UI de integrações
 
 **Objetivo:** tirar as conexões e a ingestão do "curl com token de manager".
@@ -660,36 +708,44 @@ plataforma.
 
 ---
 
-## FUP-7 — O agente "Explain this metric"
+## FUP-7 — Botão "explicar este número" na UI
 
-**Objetivo:** transformar as ferramentas da F2-T10 numa resposta em português —
-"o CPL subiu 32% porque a campanha X dobrou o investimento e manteve os leads".
+**Objetivo:** dar ao usuário o caminho até a explicação. O agente existe
+(F2-T11), mas só responde a `curl`.
 
-**Por que existe:** a F2-T10 entregou o **acesso** (5 tools MCP read-only sobre a
-camada semântica, escopadas por tenant), não o agente. Hoje nenhum
-`AgentDefinition` usa essas tools: quem quiser investigar precisa chamar
-`POST /v1/mcp/servers/metrics/tools/{tool}/call` na mão. Faltam as decisões de
-produto do agente — prompt, contrato de saída, quantas iterações vale gastar.
+**Por que existe:** a F2-T11 entregou o agente e parou na fronteira de sempre —
+o `apps/api` não tem proxy para `services/ai` além do que a F1-T7 abriu
+(`GET /ai/models`, `GET /ai/mcp/servers`), e o browser **nunca** fala com o
+`apps/api` direto (F0-T8). Sem esses dois elos, cada KPI da tela `/dados` já sabe
+tudo que o agente precisa (métrica, período, `source`, `level`, projeto) e não
+tem como perguntar.
 
-**Escopo:** um `AgentDefinition` novo em `services/ai/src/ai/agents/builtin/`
-com `output_schema` estruturado (número, componentes, causa provável, ressalvas),
-recebendo as tools de métricas via `extra_tools` (o mecanismo já existe, F1-T5);
-guardrails obrigatórios (`AgentLimits`) como qualquer agente; e o ponto de
-entrada no BFF/UI decidido junto (botão "explicar este número" no card da
-F2-T9 é o caminho natural).
+**Escopo:**
+1. **Proxy no BFF** (`AiBffController`, `Role.USER`): `POST /ai/explain-metric`
+   que repassa para `POST /v1/agents/explain_metric/run` com o `X-Tenant-Id`
+   **sempre do `TenantContextService`** (nunca do body — o padrão da F1-T7). O
+   `projectId` do body precisa ser verificado dentro do tenant, como faz o
+   `MetricRequestService`.
+2. **Server Action + UI**: botão no `KpiCard` (F2-T9) que manda os parâmetros
+   que **aquele painel** usou — não um formulário livre; a composição do painel
+   é a fonte da verdade do recorte (`dashboard-panels.ts`).
+3. **Estado de espera honesto**: uma explicação leva segundos e pode voltar
+   `status="failed"` por guardrail. `failed` **não é erro de sistema** — mostre o
+   motivo (`cost_cap`, `timeout`, `tools_unavailable`) em vez de um toast
+   genérico de falha.
 
-**Cuidados que já estão pagos e não devem ser refeitos:** os `warnings` da F2-T7
-viajam na resposta de toda tool — o agente **precisa** repeti-los (moeda somada
-sem conversão, `reach` não aditiva) em vez de afirmar o número como se fosse
-comparável; e `list_campaigns` devolve **ID**, não nome (ver `FUP-3`).
+**Cuidados que já estão pagos e não devem ser refeitos:** o agente já repete os
+`warnings` da F2-T7 em `caveats` — a UI precisa **mostrá-los junto do resumo**,
+não escondê-los; `factors[].entity` é **ID de campanha**, não nome (`FUP-3`); e
+o cache é por (tenant, pergunta), então reabrir o mesmo card não custa de novo.
 
-**Critérios de aceite:** o agente responde uma pergunta de investigação usando
-mais de uma tool no mesmo run; a explicação cita os componentes que a camada
-semântica devolveu (não números inventados); estouro de qualquer guardrail vira
-`status="failed"` com motivo, nunca 500.
+**Critérios de aceite:** clicar em "explicar" num KPI de `/dados` devolve o
+resumo com os fatores e as ressalvas na tela; o tenant vem da sessão; nenhum
+token cruza o browser; run que estourou guardrail aparece com o motivo.
 
-**Arquivos:** [metrics.py](services/ai/src/ai/mcp_servers/metrics.py) (as tools) ·
-[registry.py](services/ai/src/ai/agents/registry.py)
+**Arquivos:** [explain_metric.py](services/ai/src/ai/agents/builtin/explain_metric.py) ·
+[ai-bff.controller.ts](apps/api/src/ai-client/ai-bff.controller.ts) ·
+[channel-section.tsx](apps/web/src/components/dados/channel-section.tsx)
 
 ---
 
@@ -715,6 +771,7 @@ semântica devolveu (não números inventados); estouro de qualquer guardrail vi
 | Lote de painéis (dashboard, com cache) | POST | `/dashboards/query` | user |
 | Métricas para o server MCP (F2-T10) | GET/POST | `/internal/metrics/{catalog,timeseries,breakdown,compare}` | serviço interno (`X-Internal-Token` + `X-Tenant-Id`) |
 | Tools de métricas do agente | POST | `/v1/mcp/servers/metrics/tools/{tool}/call` (services/ai) | serviço interno |
+| Explicar uma variação (F2-T11) | POST | `/v1/agents/explain_metric/run` (services/ai, `X-Tenant-Id`) | serviço interno |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
 quatro já com adapter de ETL (F2-T3 → F2-T6) e uma seção na UI de `/dados`

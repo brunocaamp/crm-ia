@@ -41,14 +41,26 @@ class AgentDefinition:
     # tier ("fast"/"balanced"/"deep") ou modelo canonico — vai direto ao gateway.
     model: str
     limits: AgentLimits = field(default_factory=AgentLimits)
+    # Servers MCP de 1a parte cujas tools este agente precisa (F2-T11). Resolvidos
+    # POR TENANT no inicio do run (`agents/runtime.py`) — nao existem em tempo de
+    # definicao, por isso um agente que declara servers pode ter zero tools
+    # estaticas. O teto de 10 continua cobrado no executor, com as tools na mao.
+    mcp_servers: tuple[str, ...] = ()
+    # TTL do cache de resultado do run (F2-T11). None = sem cache (default).
+    cache_ttl_seconds: int | None = None
 
     def __post_init__(self) -> None:
         if not _NAME_RE.match(self.name):
             raise ValueError(f"nome de agente invalido: {self.name!r} (slug a-z0-9_-)")
-        if not 1 <= len(self.tools) <= _MAX_TOOLS:
+        min_tools = 0 if self.mcp_servers else 1
+        if not min_tools <= len(self.tools) <= _MAX_TOOLS:
             raise ValueError(
-                f"agente precisa de 1..{_MAX_TOOLS} ferramentas (tem {len(self.tools)})"
+                f"agente precisa de {min_tools}..{_MAX_TOOLS} ferramentas (tem {len(self.tools)})"
             )
+        if len(set(self.mcp_servers)) != len(self.mcp_servers):
+            raise ValueError("servers MCP duplicados no agente")
+        if self.cache_ttl_seconds is not None and self.cache_ttl_seconds <= 0:
+            raise ValueError("cache_ttl_seconds precisa ser positivo (ou None para desligar)")
         names = [t.name for t in self.tools]
         if len(set(names)) != len(names):
             raise ValueError("nomes de ferramentas duplicados no agente")

@@ -3,8 +3,12 @@ stateless, entao o registro e reconstruido no boot. Preparado p/ descoberta
 A2A via GET /v1/agents."""
 
 from collections.abc import Iterable
+from typing import TYPE_CHECKING
 
 from ai.agents.definition import AgentDefinition
+
+if TYPE_CHECKING:
+    from ai.config import Settings
 
 
 class AgentRegistry:
@@ -22,8 +26,17 @@ class AgentRegistry:
         return list(self._agents.values())
 
 
-def default_registry() -> AgentRegistry:
+def default_registry(settings: "Settings | None" = None) -> AgentRegistry:
     # import tardio evita ciclo (builtin importa definition/tool).
     from ai.agents.builtin.calculator import calculator_agent
+    from ai.agents.builtin.explain_metric import explain_metric_agent
 
-    return AgentRegistry([calculator_agent()])
+    explain_kwargs: dict = {}
+    if settings is not None:
+        explain_kwargs = {
+            "model": settings.explain_metric_model,
+            "cost_cap_usd": settings.explain_metric_cost_cap_usd,
+            # 0 na env = cache desligado (o AgentDefinition exige TTL positivo).
+            "cache_ttl_seconds": settings.explain_metric_cache_ttl_seconds or None,
+        }
+    return AgentRegistry([calculator_agent(), explain_metric_agent(**explain_kwargs)])

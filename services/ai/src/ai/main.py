@@ -107,7 +107,7 @@ def create_app(
         resolved_settings,
     )
     # Agentes (F1-T4) executam sobre o gateway ja resolvido (in-process).
-    app.state.agent_registry = agent_registry or default_registry()
+    app.state.agent_registry = agent_registry or default_registry(resolved_settings)
     app.state.agent_executor = AgentExecutor(app.state.gateway)
 
     # Credenciais externas por tenant (F1-T6: Meta/Runrun.it) — mesma

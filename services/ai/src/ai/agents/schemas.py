@@ -13,6 +13,8 @@ StopReason = Literal[
     "cost_cap",
     "parse_retries_exhausted",
     "gateway_error",
+    # Tools de runtime (MCP) indisponiveis: o run termina limpo, nunca 500 (F2-T11).
+    "tools_unavailable",
 ]
 
 
@@ -39,6 +41,9 @@ class AgentRunResponse(BaseModel):
     error: str | None = None
     reason: StopReason | None = None
     usage: AgentUsage
+    # True = veio do cache de run (F2-T11). O `run_id` continua sendo o do run
+    # ORIGINAL — e o rastro dele no Langfuse que explica este resultado.
+    cached: bool = False
 
 
 class AgentInfo(BaseModel):
@@ -51,3 +56,6 @@ class AgentInfo(BaseModel):
     output_schema: dict[str, Any]
     tools: list[dict[str, str]]
     limits: dict[str, float | int]
+    # Servers MCP resolvidos por tenant no run — as tools deles NAO aparecem em
+    # `tools` (nao existem em tempo de definicao).
+    mcp_servers: list[str] = []

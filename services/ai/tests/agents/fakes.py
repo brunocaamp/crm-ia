@@ -8,8 +8,10 @@ sempre resolve para ele.
 
 import asyncio
 import json
+from collections.abc import Callable
 
 import fakeredis.aioredis
+import httpx
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, Field
 
@@ -24,6 +26,11 @@ from ai.gateway.costs import CostTracker
 from ai.gateway.schemas import FunctionCall, ToolCall
 from ai.gateway.service import GatewayService
 from ai.main import create_app
+from ai.mcp.catalog import McpServerConfig
+from ai.mcp.host import McpHost
+from ai.mcp.tokens import TokenStore
+from ai.mcp_servers.app import METRICS_PATH, build_internal_mcp_app
+from ai.mcp_servers.credentials import CredentialStore
 from tests.gateway.fakes import TENANT, FakeAdapter, make_settings
 
 __all__ = [
@@ -33,10 +40,15 @@ __all__ = [
     "make_test_agent",
     "make_executor",
     "make_agent_client",
+    "make_metrics_mcp_host",
     "tool_call_result",
     "finish_result",
     "slow_tool",
 ]
+
+INTERNAL_MCP_HOST = "http://mcp-internal.local"
+STATIC_TOKEN = "agents-static-token"
+API_BASE_URL = "http://api.internal"
 
 
 def tool_call_result(
@@ -119,17 +131,22 @@ def make_test_agent(
     *,
     tools: tuple[Tool, ...] | None = None,
     limits: AgentLimits | None = None,
+    mcp_servers: tuple[str, ...] = (),
+    cache_ttl_seconds: int | None = None,
+    system_prompt: str = "voce e um agente de teste",
 ) -> AgentDefinition:
     return AgentDefinition(
         name="tester",
         description="agente usado nos testes",
-        system_prompt="voce e um agente de teste",
-        tools=tools or (echo_tool(), failing_tool()),
+        system_prompt=system_prompt,
+        tools=(echo_tool(), failing_tool()) if tools is None else tools,
         input_schema=SampleInput,
         output_schema=SampleOutput,
         # balanced => 1o candidato e anthropic (o FakeAdapter registrado).
         model="balanced",
         limits=limits or AgentLimits(),
+        mcp_servers=mcp_servers,
+        cache_ttl_seconds=cache_ttl_seconds,
     )
 
 
@@ -160,20 +177,58 @@ def make_executor(
     return AgentExecutor(gateway), adapter, redis_client
 
 
+def make_metrics_mcp_host(
+    upstream: Callable[[httpx.Request], httpx.Response],
+    *,
+    redis_client: fakeredis.aioredis.FakeRedis | None = None,
+) -> McpHost:
+    """McpHost real com o server MCP de metricas (F2-T10) montado por ASGI —
+    o MESMO caminho do main.py. So o `apps/api` do outro lado e falso."""
+    client = redis_client or fakeredis.aioredis.FakeRedis(decode_responses=True)
+    internal_app = build_internal_mcp_app(
+        redis_client=client,
+        outbound_http=httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+        api_base_url=API_BASE_URL,
+        internal_service_token="internal-secret",
+        static_token=STATIC_TOKEN,
+        credentials=CredentialStore(client),
+    )
+    url = f"{INTERNAL_MCP_HOST}{METRICS_PATH}"
+    catalog = {
+        "metrics": McpServerConfig(
+            id="metrics",
+            url=url,
+            client_id="internal",
+            resource=url,
+            auth_mode="static",
+            static_token=STATIC_TOKEN,
+        )
+    }
+    return McpHost(
+        catalog=catalog,
+        token_store=TokenStore(client),
+        http=httpx.AsyncClient(mounts={INTERNAL_MCP_HOST: httpx.ASGITransport(app=internal_app)}),
+        redirect_uri=None,
+    )
+
+
 def make_agent_client(
     script: list[CompletionResult | ProviderError],
     *,
     agent: AgentDefinition | None = None,
     settings: Settings | None = None,
+    mcp_host: McpHost | None = None,
+    redis_client: fakeredis.aioredis.FakeRedis | None = None,
 ) -> tuple[TestClient, FakeAdapter, fakeredis.aioredis.FakeRedis]:
     agent = agent or make_test_agent()
     settings = settings or make_settings()
-    redis_client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    redis_client = redis_client or fakeredis.aioredis.FakeRedis(decode_responses=True)
     gateway, adapter = _build_gateway(script, settings, redis_client)
     app = create_app(
         settings=settings,
         redis_client=redis_client,
         gateway=gateway,
         agent_registry=AgentRegistry([agent]),
+        mcp_host=mcp_host,
     )
     return TestClient(app), adapter, redis_client

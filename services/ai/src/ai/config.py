@@ -84,6 +84,12 @@ class Settings:
     internal_mcp_token: str = field(default_factory=lambda: secrets.token_urlsafe(32))
     # TTL do cache Redis de respostas do Meta/Runrun.it (reduz chamada repetida).
     mcp_cache_ttl_seconds: int = 300
+    # --- Agente "Explain this metric" (F2-T11) ---
+    # Cost cap POR EXPLICACAO (guardrail obrigatorio do run, nao do tenant).
+    explain_metric_cost_cap_usd: float = 0.10
+    # TTL do cache do resultado da explicacao (0 = sem cache).
+    explain_metric_cache_ttl_seconds: int = 900
+    explain_metric_model: str = "balanced"
 
 
 def _usd_env_to_micro(env_name: str, default_usd: str) -> int:
@@ -123,4 +129,11 @@ def load_settings() -> Settings:
         internal_service_token=os.environ.get("INTERNAL_SERVICE_TOKEN") or None,
         internal_mcp_token=os.environ.get("AI_INTERNAL_MCP_TOKEN") or secrets.token_urlsafe(32),
         mcp_cache_ttl_seconds=int(os.environ.get("AI_MCP_CACHE_TTL_SECONDS") or "300"),
+        explain_metric_cost_cap_usd=float(
+            os.environ.get("AI_EXPLAIN_METRIC_COST_CAP_USD") or "0.10"
+        ),
+        explain_metric_cache_ttl_seconds=int(
+            os.environ.get("AI_EXPLAIN_METRIC_CACHE_TTL_SECONDS") or "900"
+        ),
+        explain_metric_model=os.environ.get("AI_EXPLAIN_METRIC_MODEL") or "balanced",
     )

@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from ai.agents.definition import AgentDefinition
 from ai.agents.executor import AgentExecutor
 from ai.agents.registry import AgentRegistry
+from ai.agents.runtime import run_agent as run_agent_with_runtime
 from ai.agents.schemas import AgentInfo, AgentRunRequest
 from ai.agents.tool import summarize_validation_error
 from ai.gateway.schemas import ErrorBody, ErrorResponse
@@ -45,6 +46,7 @@ def _agent_info(agent: AgentDefinition) -> AgentInfo:
         output_schema=agent.output_schema.model_json_schema(),
         tools=[{"name": t.name, "description": t.description} for t in agent.tools],
         limits=asdict(agent.limits),
+        mcp_servers=list(agent.mcp_servers),
     )
 
 
@@ -88,7 +90,15 @@ async def run_agent(
             error_type="invalid_request_error",
             code="invalid_input",
         )
-    result = await _executor(request).run(
-        agent, input_data, tenant_id=x_tenant_id, project_id=x_project_id
+    # O runtime (F2-T11) resolve as tools MCP do tenant, ancora o escopo do
+    # input e aplica o cache do run — o executor segue so rodando o loop.
+    result = await run_agent_with_runtime(
+        executor=_executor(request),
+        agent=agent,
+        input_data=input_data,
+        tenant_id=x_tenant_id,
+        project_id=x_project_id,
+        mcp_host=getattr(request.app.state, "mcp_host", None),
+        redis_client=request.app.state.redis,
     )
     return JSONResponse(content=result.model_dump(exclude_none=True))
