@@ -1,22 +1,24 @@
-"""App ASGI dos servers MCP de 1a parte (F1-T6): CRM interno + Meta + Runrun.it.
+"""App ASGI dos servers MCP de 1a parte: CRM + Meta + Runrun.it (F1-T6) e
+metricas (F2-T10).
 
 Montado depois no `httpx.AsyncClient` do McpHost via `httpx.ASGITransport`
 (`main.py`) — nunca ouve uma porta/socket real, nem em producao. Serve MCP de
 verdade (JSON-RPC/Streamable HTTP via `dispatch.py`) sem o custo operacional de
-3 servicos deployaveis a mais.
+4 servicos deployaveis a mais.
 """
 
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI
 
-from ai.mcp_servers import crm, meta, runrunit
+from ai.mcp_servers import crm, meta, metrics, runrunit
 from ai.mcp_servers.credentials import CredentialStore
 from ai.mcp_servers.dispatch import build_dispatch_router
 
 CRM_PATH = "/crm/mcp"
 META_PATH = "/meta/mcp"
 RUNRUNIT_PATH = "/runrunit/mcp"
+METRICS_PATH = "/metrics/mcp"
 
 
 def build_internal_mcp_app(
@@ -67,6 +69,19 @@ def build_internal_mcp_app(
                 redis_client=redis_client,
                 credentials=credentials,
                 cache_ttl_seconds=cache_ttl_seconds,
+            ),
+            static_token=static_token,
+        )
+    )
+    # Metricas (F2-T10): mesmo salto do CRM — endpoints internos do apps/api,
+    # com o mesmo token de servico. Sem credencial externa e sem cache proprio.
+    app.include_router(
+        build_dispatch_router(
+            path=METRICS_PATH,
+            tools=metrics.build_tools(
+                http=outbound_http,
+                api_base_url=api_base_url,
+                internal_token=internal_service_token,
             ),
             static_token=static_token,
         )

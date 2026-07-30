@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import { DbModule } from '../db/db.module';
 import { MetricQueryService } from './metric-query.service';
+import { MetricRequestService } from './metric-request.service';
 import { MetricsController } from './metrics.controller';
 import { ProjectMetricSourcesController } from './project-metric-sources.controller';
 import { ProjectScopeService } from './project-scope.service';
@@ -14,7 +15,7 @@ import { ProjectScopeService } from './project-scope.service';
 @Module({
   imports: [DbModule],
   controllers: [MetricsController, ProjectMetricSourcesController],
-  providers: [MetricQueryService, ProjectScopeService],
-  exports: [MetricQueryService, ProjectScopeService],
+  providers: [MetricQueryService, MetricRequestService, ProjectScopeService],
+  exports: [MetricQueryService, MetricRequestService, ProjectScopeService],
 })
 export class MetricsModule {}

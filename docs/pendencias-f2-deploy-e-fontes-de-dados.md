@@ -1,7 +1,7 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados e a leitura delas (F2-T1 → F2-T9) funcionarem de verdade fora do
+fontes de dados e a leitura delas (F2-T1 → F2-T10) funcionarem de verdade fora do
 ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
@@ -32,6 +32,7 @@ de aceite, testes — para ser pego **um por vez**.
 | Camada semântica de métricas (F2-T7) | Implementada; **ROAS definido mas indisponível** (nada emite `revenue` — ver `FUP-5`) |
 | API de dashboards (F2-T8) | Implementada; cache Redis por painel com **TTL fixo, sem invalidação ativa** quando o ETL grava dado novo |
 | UI de dashboards em `/dados` (F2-T9) | Implementada; **nunca renderizou dado real** — todo teste usa Server Action mockada (ver `VAL-5`) |
+| MCP interno de métricas (F2-T10) | Implementado e testado ponta a ponta com `apps/api` real (e2e) e falso (pytest); **nenhum agente usa as tools ainda** — o agente "Explain this metric" é card próprio (ver `FUP-7`) |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para **conexões e ingestão** | **Não existe** — vincular conta a projeto e enfileirar ETL ainda é HTTP direto no `apps/api` (ver `FUP-1`) |
 
@@ -659,6 +660,39 @@ plataforma.
 
 ---
 
+## FUP-7 — O agente "Explain this metric"
+
+**Objetivo:** transformar as ferramentas da F2-T10 numa resposta em português —
+"o CPL subiu 32% porque a campanha X dobrou o investimento e manteve os leads".
+
+**Por que existe:** a F2-T10 entregou o **acesso** (5 tools MCP read-only sobre a
+camada semântica, escopadas por tenant), não o agente. Hoje nenhum
+`AgentDefinition` usa essas tools: quem quiser investigar precisa chamar
+`POST /v1/mcp/servers/metrics/tools/{tool}/call` na mão. Faltam as decisões de
+produto do agente — prompt, contrato de saída, quantas iterações vale gastar.
+
+**Escopo:** um `AgentDefinition` novo em `services/ai/src/ai/agents/builtin/`
+com `output_schema` estruturado (número, componentes, causa provável, ressalvas),
+recebendo as tools de métricas via `extra_tools` (o mecanismo já existe, F1-T5);
+guardrails obrigatórios (`AgentLimits`) como qualquer agente; e o ponto de
+entrada no BFF/UI decidido junto (botão "explicar este número" no card da
+F2-T9 é o caminho natural).
+
+**Cuidados que já estão pagos e não devem ser refeitos:** os `warnings` da F2-T7
+viajam na resposta de toda tool — o agente **precisa** repeti-los (moeda somada
+sem conversão, `reach` não aditiva) em vez de afirmar o número como se fosse
+comparável; e `list_campaigns` devolve **ID**, não nome (ver `FUP-3`).
+
+**Critérios de aceite:** o agente responde uma pergunta de investigação usando
+mais de uma tool no mesmo run; a explicação cita os componentes que a camada
+semântica devolveu (não números inventados); estouro de qualquer guardrail vira
+`status="failed"` com motivo, nunca 500.
+
+**Arquivos:** [metrics.py](services/ai/src/ai/mcp_servers/metrics.py) (as tools) ·
+[registry.py](services/ai/src/ai/agents/registry.py)
+
+---
+
 ## Referência rápida — endpoints usados nos cards
 
 | Ação | Método | Rota | Papel |
@@ -679,7 +713,13 @@ plataforma.
 | Comparação entre períodos | POST | `/metrics/compare` | user |
 | Fontes de um projeto | GET/PUT/DELETE | `/projects/:id/metric-sources` | user / manager / manager |
 | Lote de painéis (dashboard, com cache) | POST | `/dashboards/query` | user |
+| Métricas para o server MCP (F2-T10) | GET/POST | `/internal/metrics/{catalog,timeseries,breakdown,compare}` | serviço interno (`X-Internal-Token` + `X-Tenant-Id`) |
+| Tools de métricas do agente | POST | `/v1/mcp/servers/metrics/tools/{tool}/call` (services/ai) | serviço interno |
 
 Providers válidos: `meta_ads`, `google_ads`, `instagram_insights`, `gsc` — os
 quatro já com adapter de ETL (F2-T3 → F2-T6) e uma seção na UI de `/dados`
 (F2-T9), sempre com `source` e `level` fixados no painel.
+
+As rotas `/internal/*` **não** são expostas ao browser nem ao usuário: são o
+salto server-to-server que os servers MCP de 1ª parte usam (CRM na F1-T6,
+métricas na F2-T10), e só têm leitura.

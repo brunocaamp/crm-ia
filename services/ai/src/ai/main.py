@@ -20,7 +20,13 @@ from ai.mcp.host import McpHost
 from ai.mcp.router import router as mcp_router
 from ai.mcp.tokens import TokenStore
 from ai.mcp.transport import build_http_client
-from ai.mcp_servers.app import CRM_PATH, META_PATH, RUNRUNIT_PATH, build_internal_mcp_app
+from ai.mcp_servers.app import (
+    CRM_PATH,
+    META_PATH,
+    METRICS_PATH,
+    RUNRUNIT_PATH,
+    build_internal_mcp_app,
+)
 from ai.mcp_servers.credentials import CredentialStore
 from ai.mcp_servers.router import router as integrations_router
 from ai.redis_client import build_redis
@@ -36,9 +42,10 @@ _INTERNAL_MCP_HOST = "http://mcp-internal.local"
 
 
 def _first_party_catalog(settings: Settings) -> dict[str, McpServerConfig]:
-    """Os 3 servers MCP de 1a parte (F1-T6): sempre presentes no catalogo
-    (nao dependem de `AI_MCP_SERVERS`, que e so para terceiros genuinos),
-    `auth_mode="static"` — sem OAuth (nenhum tem Authorization Server real)."""
+    """Os servers MCP de 1a parte (F1-T6 + metricas na F2-T10): sempre presentes
+    no catalogo (nao dependem de `AI_MCP_SERVERS`, que e so para terceiros
+    genuinos), `auth_mode="static"` — sem OAuth (nenhum tem Authorization Server
+    real)."""
 
     def _entry(server_id: str, path: str) -> McpServerConfig:
         url = f"{_INTERNAL_MCP_HOST}{path}"
@@ -55,6 +62,7 @@ def _first_party_catalog(settings: Settings) -> dict[str, McpServerConfig]:
         "crm": _entry("crm", CRM_PATH),
         "meta": _entry("meta", META_PATH),
         "runrunit": _entry("runrunit", RUNRUNIT_PATH),
+        "metrics": _entry("metrics", METRICS_PATH),
     }
 
 

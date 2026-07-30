@@ -1,5 +1,4 @@
 import {
-  BadRequestException,
   Body,
   Controller,
   Get,
@@ -18,19 +17,23 @@ import {
   MetricQueryBaseDto,
   TimeseriesQueryDto,
 } from './dto/metric-query.dto';
-import { MetricQueryService, type QueryOptions } from './metric-query.service';
-import { ProjectScopeService } from './project-scope.service';
+import { MetricQueryService } from './metric-query.service';
+import { MetricRequestService } from './metric-request.service';
 import { UnknownMetricError } from './registry/metric-registry';
-import { MetricQueryError } from './query/metric-plan';
 
 // Camada semantica de metricas (F2-T7). Leitura pura: `Role.USER`, e o
 // `tenantId` sai SEMPRE do TenantContextService — nunca de query/body.
+//
+// O irmao deste controller e o InternalMetricsController (F2-T10), que serve o
+// server MCP de metricas com auth server-to-server. Os dois compartilham o
+// MetricRequestService justamente para nao existir um segundo caminho ate o
+// numero.
 @Controller('metrics')
 @Roles(Role.USER)
 export class MetricsController {
   constructor(
     private readonly metrics: MetricQueryService,
-    private readonly scopes: ProjectScopeService,
+    private readonly requests: MetricRequestService,
     private readonly tenantContext: TenantContextService,
   ) {}
 
@@ -60,16 +63,18 @@ export class MetricsController {
   @HttpCode(HttpStatus.OK)
   async value(@Body() dto: MetricQueryBaseDto) {
     const tenantId = this.tenantContext.getTenantId();
-    const options = await this.scopeFor(tenantId, dto);
-    return this.guard(() => this.metrics.value(tenantId, { ...dto }, options));
+    const options = await this.requests.scopeFor(tenantId, dto);
+    return this.requests.run(() =>
+      this.metrics.value(tenantId, { ...dto }, options),
+    );
   }
 
   @Post('timeseries')
   @HttpCode(HttpStatus.OK)
   async timeseries(@Body() dto: TimeseriesQueryDto) {
     const tenantId = this.tenantContext.getTenantId();
-    const options = await this.scopeFor(tenantId, dto);
-    return this.guard(() =>
+    const options = await this.requests.scopeFor(tenantId, dto);
+    return this.requests.run(() =>
       this.metrics.timeseries(tenantId, { ...dto }, options),
     );
   }
@@ -78,8 +83,8 @@ export class MetricsController {
   @HttpCode(HttpStatus.OK)
   async breakdown(@Body() dto: BreakdownQueryDto) {
     const tenantId = this.tenantContext.getTenantId();
-    const options = await this.scopeFor(tenantId, dto);
-    return this.guard(() =>
+    const options = await this.requests.scopeFor(tenantId, dto);
+    return this.requests.run(() =>
       this.metrics.breakdown(
         tenantId,
         { ...dto, breakdown: dto.dimension },
@@ -92,34 +97,9 @@ export class MetricsController {
   @HttpCode(HttpStatus.OK)
   async compare(@Body() dto: CompareQueryDto) {
     const tenantId = this.tenantContext.getTenantId();
-    const options = await this.scopeFor(tenantId, dto);
-    return this.guard(() =>
+    const options = await this.requests.scopeFor(tenantId, dto);
+    return this.requests.run(() =>
       this.metrics.compare(tenantId, { ...dto }, dto.previous, options),
     );
-  }
-
-  // Escopo do projeto resolvido ANTES do plano. `undefined` = tenant inteiro;
-  // lista vazia = projeto sem vinculo, e ai o resultado e vazio (fail-closed).
-  private async scopeFor(
-    tenantId: string,
-    dto: MetricQueryBaseDto,
-  ): Promise<QueryOptions> {
-    if (!dto.projectId) {
-      return {};
-    }
-    return { scope: await this.scopes.resolve(tenantId, dto.projectId) };
-  }
-
-  // Pedido invalido (metrica inexistente, dimensao que nao vale, `level` sem
-  // fixar) e erro do chamador: 400 com o motivo, nunca 500.
-  private async guard<T>(run: () => Promise<T>): Promise<T> {
-    try {
-      return await run();
-    } catch (error) {
-      if (error instanceof MetricQueryError) {
-        throw new BadRequestException(error.message);
-      }
-      throw error;
-    }
   }
 }
