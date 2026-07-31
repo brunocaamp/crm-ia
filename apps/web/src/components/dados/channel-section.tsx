@@ -1,8 +1,10 @@
 'use client';
 
+import { Sparkles } from 'lucide-react';
 import * as React from 'react';
 
 import { Alert } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { KpiCard } from '@/components/ui/kpi-card';
 import { LineChart, type LineChartPoint } from '@/components/ui/line-chart';
@@ -13,7 +15,14 @@ import type {
   TimeseriesData,
   ValueData,
 } from '@/lib/dashboard-types';
-import { kpiPanelId, seriesPanelId, type ChannelSpec } from '@/lib/dashboard-panels';
+import {
+  kpiPanelId,
+  seriesPanelId,
+  type ChannelSpec,
+  type DashboardFilters,
+  type ExplainTarget,
+} from '@/lib/dashboard-panels';
+import { explainMetricAction } from '@/lib/explain-actions';
 import {
   EMPTY_VALUE,
   deltaDirection,
@@ -21,6 +30,7 @@ import {
   formatDelta,
   formatMetricValue,
 } from '@/lib/metric-format';
+import { MetricExplanation, type ExplainState } from './metric-explanation';
 
 interface ChannelSectionProps {
   channel: ChannelSpec;
@@ -33,6 +43,8 @@ interface ChannelSectionProps {
   compare: boolean;
   /** O projeto tem alguma conta vinculada NESTE canal (F2-T7). */
   linked: boolean;
+  /** Filtros do lote — o pedido de explicacao nasce deles (F2-T12). */
+  filters: DashboardFilters;
 }
 
 const DAY_LABEL = new Intl.DateTimeFormat('pt-BR', {
@@ -52,6 +64,13 @@ interface KpiView {
   };
   error?: string;
   warnings: string[];
+  /**
+   * O numero como a API o devolveu — janela inclusa. E o que vai ao agente
+   * (F2-T12): resolver o periodo de novo no clique poderia explicar OUTRA
+   * janela se o dia tiver virado entre o lote e o clique. `null` quando o
+   * painel falhou: nao ha numero para explicar.
+   */
+  explain: Omit<ExplainTarget, 'channelId'> | null;
 }
 
 // Le um painel de KPI. O proprio resultado carrega a metrica resolvida
@@ -66,7 +85,7 @@ function readKpi(
   const fallbackLabel = catalog.get(metricId)?.label ?? metricId;
 
   if (!result) {
-    return { label: fallbackLabel, value: EMPTY_VALUE, warnings: [] };
+    return { label: fallbackLabel, value: EMPTY_VALUE, warnings: [], explain: null };
   }
   if (!result.ok) {
     return {
@@ -74,6 +93,7 @@ function readKpi(
       value: EMPTY_VALUE,
       error: result.error ?? 'Falha ao carregar a metrica.',
       warnings: [],
+      explain: null,
     };
   }
 
@@ -95,6 +115,13 @@ function readKpi(
           }
         : undefined,
       warnings: data.warnings,
+      explain: {
+        metric: data.metric.id,
+        from: data.current.from,
+        to: data.current.to,
+        currentValue: data.current.value,
+        previousValue: data.previous.value,
+      },
     };
   }
 
@@ -103,6 +130,15 @@ function readKpi(
     label: data.metric.label,
     value: formatMetricValue(data.value, data.metric.unit),
     warnings: data.warnings,
+    explain: {
+      metric: data.metric.id,
+      from: data.from,
+      to: data.to,
+      currentValue: data.value,
+      // Sem comparacao ligada nao ha periodo anterior na tela — e o agente
+      // busca a base sozinho com `compare_periods`.
+      previousValue: null,
+    },
   };
 }
 
@@ -147,8 +183,36 @@ export function ChannelSection({
   loading,
   compare,
   linked,
+  filters,
 }: ChannelSectionProps) {
   const headingId = React.useId();
+  const baseId = React.useId();
+  const explanationId = `${baseId}-explanation`;
+  const explainButtonId = (metricId: string) => `${baseId}-explain-${metricId}`;
+
+  // Uma explicacao aberta por secao: abrir outro KPI troca o conteudo, em vez
+  // de empilhar N runs (cada um custa dinheiro) na mesma tela.
+  const [open, setOpen] = React.useState<{
+    metricId: string;
+    label: string;
+    target: ExplainTarget;
+  } | null>(null);
+  const [explainState, setExplainState] = React.useState<ExplainState>({ kind: 'loading' });
+  // Mesma guarda de resposta obsoleta do workspace: uma explicacao antiga que
+  // chegue depois da nova nao pode sobrescrever a nova.
+  const runToken = React.useRef(0);
+
+  const runExplain = React.useCallback(
+    async (target: ExplainTarget) => {
+      const token = ++runToken.current;
+      setExplainState({ kind: 'loading' });
+      const result = await explainMetricAction(filters, target);
+      if (token === runToken.current) {
+        setExplainState(result);
+      }
+    },
+    [filters],
+  );
 
   const kpis = channel.kpis.map((metricId) => ({
     metricId,
@@ -180,17 +244,65 @@ export function ChannelSection({
       ) : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {kpis.map(({ metricId, view }) => (
-              <KpiCard
-                key={metricId}
-                label={view.label}
-                value={view.value}
-                delta={view.delta}
-                error={view.error}
-                loading={loading}
-              />
-            ))}
+            {kpis.map(({ metricId, view }) => {
+              const target: ExplainTarget | null = view.explain
+                ? { channelId: channel.id, ...view.explain }
+                : null;
+              return (
+                <KpiCard
+                  key={metricId}
+                  label={view.label}
+                  value={view.value}
+                  delta={view.delta}
+                  error={view.error}
+                  loading={loading}
+                  action={
+                    // So oferece explicacao quando ha numero: card carregando ou
+                    // com erro nao tem o que explicar (e o run custaria dinheiro).
+                    !loading && target ? (
+                      <Button
+                        id={explainButtonId(metricId)}
+                        size="icon-sm"
+                        variant="ghost"
+                        // O nome carrega metrica E canal: sao ate 14 botoes na
+                        // pagina, e "Explicar" repetido 14 vezes nao diz nada a
+                        // quem navega por leitor de tela.
+                        aria-label={`Explicar variacao de ${view.label} em ${channel.label}`}
+                        aria-expanded={open?.metricId === metricId}
+                        aria-controls={explanationId}
+                        onClick={() => {
+                          setOpen({ metricId, label: view.label, target });
+                          void runExplain(target);
+                        }}
+                      >
+                        <Sparkles aria-hidden="true" />
+                      </Button>
+                    ) : undefined
+                  }
+                />
+              );
+            })}
           </div>
+
+          {open ? (
+            <MetricExplanation
+              // `key` pelo KPI: trocar de metrica REMONTA o card, o que reposta
+              // o foco no conteudo novo em vez de deixa-lo no botao anterior.
+              key={open.metricId}
+              id={explanationId}
+              metricLabel={open.label}
+              channelLabel={channel.label}
+              state={explainState}
+              onRetry={() => void runExplain(open.target)}
+              onClose={() => {
+                const trigger = document.getElementById(explainButtonId(open.metricId));
+                setOpen(null);
+                // Fechar sem devolver o foco deixaria quem usa teclado no
+                // inicio da pagina.
+                trigger?.focus();
+              }}
+            />
+          ) : null}
 
           <Card>
             <CardHeader>

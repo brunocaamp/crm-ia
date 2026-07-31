@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
-import { Injectable } from '@nestjs/common';
+import { BadGatewayException, Injectable, Logger } from '@nestjs/common';
+import { AxiosError } from 'axios';
 import { firstValueFrom } from 'rxjs';
 
 export interface AiHealthResult {
@@ -38,11 +39,87 @@ export interface AiMcpServersResponse {
   data: AiMcpServerInfo[];
 }
 
+// --- Agente "Explain this metric" (F2-T11), consumido pelo BFF na F2-T12 ----
+
+// O recorte da pergunta, em camelCase (contrato do BFF). A traducao para o
+// snake_case do agente acontece num lugar so, logo abaixo.
+export interface ExplainMetricInput {
+  metric: string;
+  from: Date;
+  to: Date;
+  source: string;
+  accountId?: string;
+  projectId: string;
+  filters?: Record<string, string>;
+  currentValue?: number;
+  previousValue?: number;
+}
+
+export interface ExplanationFactor {
+  dimension: string;
+  entity: string;
+  direction: 'increase' | 'decrease';
+  evidence: string;
+}
+
+/** `output` do agente quando o run termina `completed` (ExplainMetricOutput). */
+export interface MetricExplanation {
+  summary: string;
+  factors: ExplanationFactor[];
+  confidence: 'high' | 'medium' | 'low';
+  sources: string[];
+  caveats: string[];
+}
+
+// Por que o run parou (StopReason do services/ai). Guardrail que dispara NAO e
+// erro de sistema: o agente responde 200 com status="failed" e o motivo.
+export type AgentStopReason =
+  | 'max_iterations'
+  | 'timeout'
+  | 'cost_cap'
+  | 'parse_retries_exhausted'
+  | 'gateway_error'
+  | 'tools_unavailable';
+
+export interface ExplainMetricResult {
+  runId: string;
+  status: 'completed' | 'failed';
+  /** Veio do cache de run (F2-T11) — o `runId` continua sendo o do run original. */
+  cached: boolean;
+  reason: AgentStopReason | null;
+  explanation: MetricExplanation | null;
+}
+
+// Envelope cru do `POST /v1/agents/{name}/run`.
+interface AgentRunEnvelope {
+  run_id: string;
+  agent: string;
+  status: 'completed' | 'failed';
+  output?: MetricExplanation | null;
+  error?: string | null;
+  reason?: AgentStopReason | null;
+  cached?: boolean;
+}
+
+const EXPLAIN_AGENT = 'explain_metric';
+
+// ⚠️ O HttpModule deste modulo tem timeout de 5s, dimensionado para os proxies
+// read-only da F1-T7. Um run de agente leva SEGUNDOS (o proprio agente tem
+// timeout_seconds=90), entao esta chamada carrega o seu — com folga sobre o
+// guardrail, para que quem corte a espera seja o agente (que devolve motivo),
+// nao o axios (que devolve exceção).
+function explainTimeoutMs(): number {
+  const raw = Number(process.env.AI_EXPLAIN_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 120_000;
+}
+
 // Primeira chamada HTTP real de apps/api para services/ai. Usa HttpService
 // (axios) — a auto-instrumentacao do OTel (tracing.ts) injeta o header
 // `traceparent` sozinha em toda chamada feita por aqui.
 @Injectable()
 export class AiClientService {
+  private readonly logger = new Logger(AiClientService.name);
+
   constructor(private readonly http: HttpService) {}
 
   async pingHealth(): Promise<AiHealthResult> {
@@ -80,5 +157,76 @@ export class AiClientService {
       }),
     );
     return response.data;
+  }
+
+  // BFF (F2-T12): roda o agente `explain_metric` (F2-T11) para UM tenant.
+  //
+  // O tenant vem do contexto no controller e viaja como header — nunca como
+  // argumento do input, que e a fronteira dura da F2-T10: nenhum elo da cadeia
+  // (agente -> tool MCP -> /internal/metrics -> RLS) aceita tenant do modelo.
+  async explainMetric(
+    tenantId: string,
+    input: ExplainMetricInput,
+  ): Promise<ExplainMetricResult> {
+    const body = {
+      input: {
+        metric: input.metric,
+        period_from: input.from.toISOString(),
+        period_to: input.to.toISOString(),
+        source: input.source,
+        project_id: input.projectId,
+        ...(input.accountId ? { account_id: input.accountId } : {}),
+        ...(input.filters ? { filters: input.filters } : {}),
+        ...(input.currentValue !== undefined
+          ? { current_value: input.currentValue }
+          : {}),
+        ...(input.previousValue !== undefined
+          ? { previous_value: input.previousValue }
+          : {}),
+      },
+    };
+
+    let envelope: AgentRunEnvelope;
+    try {
+      const response = await firstValueFrom(
+        this.http.post<AgentRunEnvelope>(
+          `/v1/agents/${EXPLAIN_AGENT}/run`,
+          body,
+          {
+            headers: {
+              'X-Tenant-Id': tenantId,
+              'X-Project-Id': input.projectId,
+            },
+            timeout: explainTimeoutMs(),
+          },
+        ),
+      );
+      envelope = response.data;
+    } catch (error) {
+      // 🔒 Corpo de resposta de outro servico nunca e ecoado ao cliente (a
+      // excecao da F2-T10 — ecoar o 400 — existia para o AGENTE corrigir o
+      // argumento, nao para a tela). Aqui so o status vai para o log.
+      const detail =
+        error instanceof AxiosError
+          ? error.response
+            ? `status ${error.response.status}`
+            : `sem resposta (${error.code ?? 'erro de rede'})`
+          : 'erro desconhecido';
+      this.logger.error(`falha ao rodar o agente ${EXPLAIN_AGENT}: ${detail}`);
+      throw new BadGatewayException(
+        'O servico de IA nao respondeu a explicacao.',
+      );
+    }
+
+    // Guardrail que dispara volta como HTTP 200 + status="failed" (F1-T4) e
+    // segue como resultado, nao como excecao: quem decide o que mostrar e a UI.
+    return {
+      runId: envelope.run_id,
+      status: envelope.status,
+      cached: envelope.cached === true,
+      reason: envelope.reason ?? null,
+      explanation:
+        envelope.status === 'completed' ? (envelope.output ?? null) : null,
+    };
   }
 }

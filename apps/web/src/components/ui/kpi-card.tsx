@@ -34,6 +34,12 @@ type KpiCardProps = Omit<React.ComponentProps<typeof Card>, 'children'> & {
   loading?: boolean;
   /** Mensagem de erro (ex.: falha ao carregar a metrica). */
   error?: string;
+  /**
+   * Controle no canto do header (ex.: o botao "explicar este numero" da
+   * F2-T12). Slot generico de proposito: o design system nao conhece as acoes
+   * de um modulo — quem sabe o que fazer com o numero e a tela que o usa.
+   */
+  action?: React.ReactNode;
 };
 
 /** Cartao de metrica de dashboard. Estados: default / loading / error. */
@@ -44,6 +50,7 @@ function KpiCard({
   icon: Icon,
   loading = false,
   error,
+  action,
   className,
   ...props
 }: KpiCardProps) {
@@ -51,7 +58,12 @@ function KpiCard({
     <Card className={cn('gap-4', className)} aria-busy={loading || undefined} {...props}>
       <CardHeader className="flex-row items-center justify-between gap-2">
         <span className="text-sm font-medium text-muted-foreground">{label}</span>
-        {Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" /> : null}
+        <span className="flex shrink-0 items-center gap-1">
+          {Icon ? (
+            <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          ) : null}
+          {action}
+        </span>
       </CardHeader>
       <CardContent>
         {loading ? (

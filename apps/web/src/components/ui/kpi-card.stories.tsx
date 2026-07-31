@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { Activity, DollarSign, Users } from 'lucide-react';
+import { Activity, DollarSign, Sparkles, Users } from 'lucide-react';
 
+import { Button } from './button';
 import { KpiCard } from './kpi-card';
 
 const meta = {
@@ -48,6 +49,21 @@ export const ToneNeutral: Story = {
     value: '12.480,00',
     icon: DollarSign,
     delta: { value: '+8,2%', direction: 'up', tone: 'neutral', label: 'vs. periodo anterior' },
+  },
+};
+
+// Slot de acao no header — o botao "explicar este numero" da F2-T12 vive aqui.
+export const WithAction: Story = {
+  args: {
+    label: 'Investimento',
+    value: '12.480,00',
+    icon: DollarSign,
+    delta: { value: '+8,2%', direction: 'up', tone: 'neutral' },
+    action: (
+      <Button size="icon-sm" variant="ghost" aria-label="Explicar variacao de Investimento">
+        <Sparkles aria-hidden="true" />
+      </Button>
+    ),
   },
 };
 

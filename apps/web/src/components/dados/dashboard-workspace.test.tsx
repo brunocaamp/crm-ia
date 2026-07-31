@@ -9,10 +9,17 @@ import { DashboardWorkspace } from './dashboard-workspace';
 // --- Server actions mockadas (o BFF nao roda no jsdom) --------------------
 const runDashboardAction = vi.fn();
 const listProjectSourcesAction = vi.fn();
+const explainMetricAction = vi.fn();
 
 vi.mock('@/lib/dashboard-actions', () => ({
   runDashboardAction: (...a: unknown[]) => runDashboardAction(...a),
   listProjectSourcesAction: (...a: unknown[]) => listProjectSourcesAction(...a),
+}));
+
+// explain-actions importa `api.ts` (server-only) — mockar com factory impede o
+// vite de carregar o modulo real no jsdom, como o dashboard-actions acima.
+vi.mock('@/lib/explain-actions', () => ({
+  explainMetricAction: (...a: unknown[]) => explainMetricAction(...a),
 }));
 
 const UNITS: Record<string, MetricUnit> = {
@@ -70,6 +77,8 @@ const ALL_SOURCES = CHANNELS.map((channel) => ({
   accountId: `${channel.id}-conta-1`,
 }));
 
+const WINDOW = { from: '2026-06-01T00:00:00.000Z', to: '2026-06-29T00:00:00.000Z' };
+
 function compareResult(id: string, metricId: string, value: number, deltaPercent: number | null) {
   return {
     id,
@@ -77,7 +86,7 @@ function compareResult(id: string, metricId: string, value: number, deltaPercent
     data: {
       metric: metric(metricId),
       warnings: [] as string[],
-      current: { from: '', to: '', value, components: {}, sources: [] },
+      current: { ...WINDOW, value, components: {}, sources: [] },
       previous: { from: '', to: '', value: 1, components: {}, sources: [] },
       delta: 1,
       deltaPercent,
@@ -92,8 +101,7 @@ function valueResult(id: string, metricId: string, value: number) {
     data: {
       metric: metric(metricId),
       warnings: [] as string[],
-      from: '',
-      to: '',
+      ...WINDOW,
       value,
       components: {},
       sources: [],
@@ -152,7 +160,9 @@ function sectionOf(channelLabel: string): HTMLElement {
  * leitor de tela precisa da coluna nomeada).
  */
 function kpiLabels(section: HTMLElement): string[] {
-  return [...section.querySelectorAll('[data-slot="card-header"] > span')].map(
+  // O label e o 1o span do header; o 2o e o slot de acao (botao "explicar" da
+  // F2-T12, so icone), que nao e rotulo de KPI.
+  return [...section.querySelectorAll('[data-slot="card-header"] > span:first-child')].map(
     (node) => node.textContent ?? '',
   );
 }
@@ -162,6 +172,24 @@ describe('DashboardWorkspace', () => {
     vi.clearAllMocks();
     listProjectSourcesAction.mockResolvedValue(ALL_SOURCES);
     runDashboardAction.mockResolvedValue({ results: buildResults(), error: null });
+    explainMetricAction.mockResolvedValue({
+      kind: 'ok',
+      cached: false,
+      explanation: {
+        summary: 'A campanha 123 puxou o gasto.',
+        factors: [
+          {
+            dimension: 'campaign_id',
+            entity: '123',
+            direction: 'increase',
+            evidence: 'spend 2000 vs 1000',
+          },
+        ],
+        confidence: 'high',
+        sources: ['meta_ads'],
+        caveats: [],
+      },
+    });
   });
 
   it('renderiza KPIs de trafego pago e organico na mesma tela', async () => {
@@ -350,6 +378,88 @@ describe('DashboardWorkspace', () => {
     );
     // Um por secao (o aviso veio no painel de serie de cada canal), nunca um por card.
     expect(warnings).toHaveLength(CHANNELS.length);
+  });
+
+  // --- "Explicar este numero" (F2-T12) -------------------------------------
+
+  it('clicar em Explicar num KPI abre o card com a explicacao daquele numero', async () => {
+    renderWorkspace();
+    const meta = await screen.findByRole('region', { name: 'Meta Ads' });
+
+    fireEvent.click(
+      within(meta).getByRole('button', { name: 'Explicar variacao de Investimento em Meta Ads' }),
+    );
+
+    // O card de explicacao aparece com o resumo do agente.
+    expect(
+      await screen.findByRole('region', { name: /Explicacao de Investimento em Meta Ads/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText('A campanha 123 puxou o gasto.')).toBeInTheDocument();
+  });
+
+  it('🔴 o pedido leva a metrica, a janela e os valores DAQUELE painel', async () => {
+    renderWorkspace();
+    const meta = await screen.findByRole('region', { name: 'Meta Ads' });
+
+    // Meta Ads e o 1o canal (channelIndex 0): spend = 1000, clicks = 1001...
+    fireEvent.click(
+      within(meta).getByRole('button', { name: 'Explicar variacao de CPC em Meta Ads' }),
+    );
+
+    await waitFor(() => expect(explainMetricAction).toHaveBeenCalledTimes(1));
+    const [, target] = explainMetricAction.mock.calls[0] as [
+      unknown,
+      { channelId: string; metric: string; from: string; to: string; currentValue: number },
+    ];
+    expect(target.channelId).toBe('meta_ads');
+    expect(target.metric).toBe('cpc');
+    // CPC e o 4o KPI (indice 3) do 1o canal: 1000 + 3 = 1003 (ver buildResults).
+    expect(target.currentValue).toBe(1003);
+    expect(target).toMatchObject(WINDOW);
+  });
+
+  it('guardrail que dispara mostra o motivo, nao um erro de sistema', async () => {
+    explainMetricAction.mockResolvedValue({ kind: 'failed', reason: 'cost_cap' });
+    renderWorkspace();
+    const meta = await screen.findByRole('region', { name: 'Meta Ads' });
+
+    fireEvent.click(
+      within(meta).getByRole('button', { name: 'Explicar variacao de Investimento em Meta Ads' }),
+    );
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/teto de custo/i);
+    expect(screen.getByRole('button', { name: /tentar novamente/i })).toBeInTheDocument();
+  });
+
+  it('mostra o estado investigando enquanto o run nao volta', async () => {
+    let resolveRun: (value: unknown) => void = () => {};
+    explainMetricAction.mockReturnValue(
+      new Promise((resolve) => {
+        resolveRun = resolve;
+      }),
+    );
+    renderWorkspace();
+    const meta = await screen.findByRole('region', { name: 'Meta Ads' });
+
+    fireEvent.click(
+      within(meta).getByRole('button', { name: 'Explicar variacao de Investimento em Meta Ads' }),
+    );
+
+    expect(await screen.findByText(/Investigando os numeros/i)).toBeInTheDocument();
+
+    resolveRun({
+      kind: 'ok',
+      cached: false,
+      explanation: {
+        summary: 'pronto.',
+        factors: [],
+        confidence: 'low',
+        sources: [],
+        caveats: [],
+      },
+    });
+    await waitFor(() => expect(screen.getByText('pronto.')).toBeInTheDocument());
   });
 
   it('nao tem violacoes de acessibilidade', async () => {

@@ -1,7 +1,7 @@
 # Pendências F2 — deploy, validação com credencial real e follow-ups
 
 Registro do que **ainda precisa ser feito, implementado ou revisado** para as
-fontes de dados e a leitura delas (F2-T1 → F2-T11) funcionarem de verdade fora do
+fontes de dados e a leitura delas (F2-T1 → F2-T12) funcionarem de verdade fora do
 ambiente de desenvolvimento.
 
 Nada aqui é bug: é o que ficou **deliberadamente fora do escopo** dos cards ou o
@@ -33,7 +33,8 @@ de aceite, testes — para ser pego **um por vez**.
 | API de dashboards (F2-T8) | Implementada; cache Redis por painel com **TTL fixo, sem invalidação ativa** quando o ETL grava dado novo |
 | UI de dashboards em `/dados` (F2-T9) | Implementada; **nunca renderizou dado real** — todo teste usa Server Action mockada (ver `VAL-5`) |
 | MCP interno de métricas (F2-T10) | Implementado e testado ponta a ponta com `apps/api` real (e2e) e falso (pytest) |
-| Agente "Explain this metric" (F2-T11) | Implementado; **nunca rodou contra LLM real** — todo teste usa modelo scriptado (ver `VAL-6`), e **não há ponto de entrada na UI** (ver `FUP-7`) |
+| Agente "Explain this metric" (F2-T11) | Implementado; **nunca rodou contra LLM real** — todo teste usa modelo scriptado (ver `VAL-6`) |
+| Integração UI do "Explain this metric" (F2-T12) | Implementada; botão no KPI de `/dados` → BFF `POST /ai/explain-metric` → agente. **Testes com a Server Action mockada** (a qualidade do texto ainda depende de LLM real, `VAL-6`) |
 | Agendadores (refresh de token e ETL) | Implementados, **DESLIGADOS por padrão** |
 | UI / proxy BFF para **conexões e ingestão** | **Não existe** — vincular conta a projeto e enfileirar ETL ainda é HTTP direto no `apps/api` (ver `FUP-1`) |
 
@@ -519,7 +520,9 @@ quantas iterações uma explicação decente custa.
 1. Configure uma chave de provedor (`OPENAI_API_KEY` ou `OPENROUTER_API_KEY`) e,
    se quiser ver o trace, as `LANGFUSE_*`. Depende do `OPS-3` (dado real na
    série) e de um vínculo em `project_metric_sources`.
-2. Pegue uma variação real na tela `/dados` e mande o mesmo recorte:
+2. Pegue uma variação real na tela `/dados` e clique no botão "explicar" do KPI
+   (F2-T12) — é o caminho de verdade, passando pelo BFF. Para reproduzir sem a
+   UI, o mesmo recorte direto no agente:
    ```bash
    curl -X POST localhost:8000/v1/agents/explain_metric/run \
      -H 'X-Tenant-Id: <uuid>' -H 'content-type: application/json' \
@@ -708,44 +711,26 @@ plataforma.
 
 ---
 
-## FUP-7 — Botão "explicar este número" na UI
+## FUP-7 — Botão "explicar este número" na UI ✅ CONCLUÍDO (F2-T12)
 
-**Objetivo:** dar ao usuário o caminho até a explicação. O agente existe
-(F2-T11), mas só responde a `curl`.
+**Entregue** na F2-T12. Os dois elos que faltavam existem: o proxy no BFF
+(`POST /ai/explain-metric`, `AiBffController`, `Role.USER`, tenant do
+`TenantContextService`, projeto verificado por `ProjectScopeService.resolve`
+antes de gastar o run) e a Server Action (`explainMetricAction`) que monta o
+pedido pelo módulo puro `buildExplainRequest` e classifica os três desfechos
+(`ok`/`failed`/`error`). O botão vive em cada KPI de `/dados`
+(`channel-section.tsx` → `metric-explanation.tsx`), com `aria-expanded`/foco
+gerenciado, estado "investigando" honesto (o run não é streaming) e o motivo do
+guardrail em português quando `status="failed"`.
 
-**Por que existe:** a F2-T11 entregou o agente e parou na fronteira de sempre —
-o `apps/api` não tem proxy para `services/ai` além do que a F1-T7 abriu
-(`GET /ai/models`, `GET /ai/mcp/servers`), e o browser **nunca** fala com o
-`apps/api` direto (F0-T8). Sem esses dois elos, cada KPI da tela `/dados` já sabe
-tudo que o agente precisa (métrica, período, `source`, `level`, projeto) e não
-tem como perguntar.
+**O que ainda não está fechado por este card:** a **qualidade do texto** só se
+verifica com LLM real — continua no `VAL-6`. E o botão não aparece em outras
+telas (só `/dados`), nem há histórico/persistência de explicações (fora de
+escopo, como registrado na F2-T12).
 
-**Escopo:**
-1. **Proxy no BFF** (`AiBffController`, `Role.USER`): `POST /ai/explain-metric`
-   que repassa para `POST /v1/agents/explain_metric/run` com o `X-Tenant-Id`
-   **sempre do `TenantContextService`** (nunca do body — o padrão da F1-T7). O
-   `projectId` do body precisa ser verificado dentro do tenant, como faz o
-   `MetricRequestService`.
-2. **Server Action + UI**: botão no `KpiCard` (F2-T9) que manda os parâmetros
-   que **aquele painel** usou — não um formulário livre; a composição do painel
-   é a fonte da verdade do recorte (`dashboard-panels.ts`).
-3. **Estado de espera honesto**: uma explicação leva segundos e pode voltar
-   `status="failed"` por guardrail. `failed` **não é erro de sistema** — mostre o
-   motivo (`cost_cap`, `timeout`, `tools_unavailable`) em vez de um toast
-   genérico de falha.
-
-**Cuidados que já estão pagos e não devem ser refeitos:** o agente já repete os
-`warnings` da F2-T7 em `caveats` — a UI precisa **mostrá-los junto do resumo**,
-não escondê-los; `factors[].entity` é **ID de campanha**, não nome (`FUP-3`); e
-o cache é por (tenant, pergunta), então reabrir o mesmo card não custa de novo.
-
-**Critérios de aceite:** clicar em "explicar" num KPI de `/dados` devolve o
-resumo com os fatores e as ressalvas na tela; o tenant vem da sessão; nenhum
-token cruza o browser; run que estourou guardrail aparece com o motivo.
-
-**Arquivos:** [explain_metric.py](services/ai/src/ai/agents/builtin/explain_metric.py) ·
-[ai-bff.controller.ts](apps/api/src/ai-client/ai-bff.controller.ts) ·
-[channel-section.tsx](apps/web/src/components/dados/channel-section.tsx)
+**Arquivos entregues:** [explain-actions.ts](apps/web/src/lib/explain-actions.ts) ·
+[metric-explanation.tsx](apps/web/src/components/dados/metric-explanation.tsx) ·
+[ai-bff.controller.ts](apps/api/src/ai-client/ai-bff.controller.ts)
 
 ---
 
@@ -769,6 +754,7 @@ token cruza o browser; run que estourou guardrail aparece com o motivo.
 | Comparação entre períodos | POST | `/metrics/compare` | user |
 | Fontes de um projeto | GET/PUT/DELETE | `/projects/:id/metric-sources` | user / manager / manager |
 | Lote de painéis (dashboard, com cache) | POST | `/dashboards/query` | user |
+| Explicar um KPI do dashboard (F2-T12) | POST | `/ai/explain-metric` (BFF → agente) | user |
 | Métricas para o server MCP (F2-T10) | GET/POST | `/internal/metrics/{catalog,timeseries,breakdown,compare}` | serviço interno (`X-Internal-Token` + `X-Tenant-Id`) |
 | Tools de métricas do agente | POST | `/v1/mcp/servers/metrics/tools/{tool}/call` (services/ai) | serviço interno |
 | Explicar uma variação (F2-T11) | POST | `/v1/agents/explain_metric/run` (services/ai, `X-Tenant-Id`) | serviço interno |

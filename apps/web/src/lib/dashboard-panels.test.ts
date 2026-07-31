@@ -5,11 +5,13 @@ import {
   DASHBOARD_MAX_PANELS,
   accountsForChannel,
   buildDashboardPanels,
+  buildExplainRequest,
   kpiPanelId,
   resolvePeriod,
   seriesPanelId,
   visibleChannels,
   type DashboardFilters,
+  type ExplainTarget,
 } from './dashboard-panels';
 
 const NOW = new Date('2026-06-15T13:45:00.000Z');
@@ -128,6 +130,58 @@ describe('buildDashboardPanels', () => {
   it('carimba o projeto em todo painel (escopo fail-closed da F2-T7)', () => {
     const panels = buildDashboardPanels(filters({ projectId: 'proj-x' }), NOW);
     expect(panels.every((panel) => panel.projectId === 'proj-x')).toBe(true);
+  });
+});
+
+describe('buildExplainRequest', () => {
+  const target: ExplainTarget = {
+    channelId: 'meta_ads',
+    metric: 'spend',
+    from: '2026-06-01T00:00:00.000Z',
+    to: '2026-06-29T00:00:00.000Z',
+    currentValue: 1400,
+    previousValue: 1000,
+  };
+
+  it('herda o MESMO source/level que o painel usou', () => {
+    // Se o recorte do painel e o da explicacao pudessem divergir, o agente
+    // explicaria um numero que nao esta na tela.
+    const request = buildExplainRequest(filters({ channel: 'meta_ads' }), target);
+    expect(request).not.toBeNull();
+    expect(request!.source).toBe('meta_ads');
+    expect(request!.filters.level).toBe('account');
+    expect(request!.metric).toBe('spend');
+  });
+
+  it('leva a janela e os valores que VIERAM com o numero, nao um periodo novo', () => {
+    const request = buildExplainRequest(filters(), target);
+    expect(request!.from).toBe('2026-06-01T00:00:00.000Z');
+    expect(request!.to).toBe('2026-06-29T00:00:00.000Z');
+    expect(request!.currentValue).toBe(1400);
+    expect(request!.previousValue).toBe(1000);
+  });
+
+  it('propaga accountId quando o filtro esta num canal', () => {
+    const request = buildExplainRequest(
+      filters({ channel: 'meta_ads', accountId: 'act_9' }),
+      target,
+    );
+    expect(request!.accountId).toBe('act_9');
+  });
+
+  it('ignora accountId em "todos os canais" (mesma regra do lote)', () => {
+    const request = buildExplainRequest(filters({ channel: 'all', accountId: 'act_9' }), target);
+    expect(request!.accountId).toBeUndefined();
+  });
+
+  it('omite previousValue quando nao ha periodo anterior na tela', () => {
+    const request = buildExplainRequest(filters(), { ...target, previousValue: null });
+    expect(request!).not.toHaveProperty('previousValue');
+    expect(request!.currentValue).toBe(1400);
+  });
+
+  it('devolve null para um canal desconhecido', () => {
+    expect(buildExplainRequest(filters(), { ...target, channelId: 'nope' })).toBeNull();
   });
 });
 

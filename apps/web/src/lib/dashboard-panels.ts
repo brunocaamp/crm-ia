@@ -9,6 +9,7 @@
 // decisao.
 
 import type { MetricSourcePair } from './dashboard-types';
+import type { ExplainMetricRequest } from './explain-types';
 
 export type ChannelGroup = 'paid' | 'organic';
 
@@ -242,4 +243,50 @@ export function buildDashboardPanels(
   }
 
   return panels;
+}
+
+/**
+ * O numero que um KPI mostrou, como veio da API. A janela e os valores nao sao
+ * recalculados na hora do clique: entre o lote e o clique o dia pode virar, e
+ * `resolvePeriod(new Date())` explicaria OUTRO periodo.
+ */
+export interface ExplainTarget {
+  channelId: string;
+  metric: string;
+  from: string;
+  to: string;
+  currentValue: number | null;
+  previousValue: number | null;
+}
+
+/**
+ * Pedido de explicacao (F2-T12) a partir do painel clicado.
+ *
+ * Irmao de `buildDashboardPanels` e mora ao lado dele de proposito: `source` e
+ * `level` sao a mesma decisao. Se o recorte do painel e o da explicacao
+ * pudessem divergir, o agente explicaria um numero que nao esta na tela — a
+ * falha que a F2-T10 fechou (`MetricRequestService` unico), um nivel acima.
+ */
+export function buildExplainRequest(
+  filters: DashboardFilters,
+  target: ExplainTarget,
+): ExplainMetricRequest | null {
+  const channel = findChannel(target.channelId);
+  if (!channel) {
+    return null;
+  }
+  // Mesma regra do lote: conta so vale dentro de um canal.
+  const accountId = filters.channel === 'all' ? null : filters.accountId;
+
+  return {
+    metric: target.metric,
+    from: target.from,
+    to: target.to,
+    source: channel.id,
+    projectId: filters.projectId,
+    filters: { level: channel.level },
+    ...(accountId ? { accountId } : {}),
+    ...(target.currentValue !== null ? { currentValue: target.currentValue } : {}),
+    ...(target.previousValue !== null ? { previousValue: target.previousValue } : {}),
+  };
 }

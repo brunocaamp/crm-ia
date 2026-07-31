@@ -188,6 +188,7 @@ export function DashboardWorkspace({
                 loading={loading}
                 compare={filters.compare}
                 linked={isLinked(channel.id)}
+                filters={filters}
               />
             ))}
           </div>

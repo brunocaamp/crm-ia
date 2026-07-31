@@ -57,6 +57,11 @@ describe('KpiCard', () => {
     expect(screen.getByText('em relacao ao periodo anterior')).toHaveClass('sr-only');
   });
 
+  it('renders an action in the header (ex.: o botao "explicar" da F2-T12)', () => {
+    render(<KpiCard label="Receita" value="R$ 12.4k" action={<button>Explicar</button>} />);
+    expect(screen.getByRole('button', { name: 'Explicar' })).toBeInTheDocument();
+  });
+
   it('has no accessibility violations', async () => {
     const { container } = render(
       <KpiCard label="Receita" value="R$ 12.4k" delta={{ value: '-3,1%', direction: 'down' }} />,
