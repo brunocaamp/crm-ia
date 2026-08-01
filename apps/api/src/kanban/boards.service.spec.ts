@@ -5,6 +5,7 @@ import { OutboundContextService } from '../context/outbound-context.service';
 import { TenantContextService } from '../context/tenant-context.service';
 import type { TenantDbService, TenantTx } from '../db/tenant-db.service';
 import { BoardsService } from './boards.service';
+import type { KanbanRealtimeService } from './kanban-realtime.service';
 
 const TENANT_ID = '11111111-1111-1111-1111-111111111111';
 const PRINCIPAL = {
@@ -43,13 +44,19 @@ function makeService(tenantDb: TenantDbService) {
   };
   const tenantContext = new TenantContextService();
   const outboundContext = new OutboundContextService(tenantContext);
+  // Realtime e best-effort e ortogonal ao que este spec prova (envelope no bus
+  // duravel). Emit no-op captura a chamada sem tocar Redis.
+  const realtime = {
+    emit: jest.fn(() => Promise.resolve()),
+  } as unknown as KanbanRealtimeService;
   const service = new BoardsService(
     tenantDb,
     tenantContext,
     outboundContext,
     eventBus,
+    realtime,
   );
-  return { service, published, tenantContext, eventBus };
+  return { service, published, tenantContext, eventBus, realtime };
 }
 
 describe('BoardsService', () => {
@@ -73,11 +80,11 @@ describe('BoardsService', () => {
   });
 
   it('does not publish without tenant context (getTenantId fails closed)', async () => {
-    const { service, eventBus } = makeService(fakeTenantDb(undefined));
+    const { service, published } = makeService(fakeTenantDb(undefined));
 
     await expect(service.create({ name: 'x' })).rejects.toThrow(
       /Sem contexto de tenant/,
     );
-    expect(eventBus.publish).not.toHaveBeenCalled();
+    expect(published).toHaveLength(0);
   });
 });

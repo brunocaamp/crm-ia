@@ -14,4 +14,12 @@ export class TenantsController {
   getCurrent() {
     return this.tenantsService.getCurrent();
   }
+
+  // Membros do tenant — alimenta o seletor/filtro de responsavel do Kanban
+  // (F3-T2). Read-only, qualquer membro autenticado; escopo por RLS.
+  @Get('current/members')
+  @Roles(Role.USER)
+  listMembers() {
+    return this.tenantsService.listMembers();
+  }
 }

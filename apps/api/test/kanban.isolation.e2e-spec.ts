@@ -1,13 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import type { EventEnvelope } from '@crm-ia/shared';
 import { Pool } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { configureApp } from '../src/app.config';
 import { AppModule } from '../src/app.module';
-import { Role } from '../src/authz/role';
 import { EVENT_BUS } from '../src/bus/event-bus.interface';
 import { boardColumns, boards, cards } from '../src/db/schema';
 import { TenantDbService } from '../src/db/tenant-db.service';
@@ -144,8 +142,7 @@ describe('Kanban — isolamento por tenant (e2e)', () => {
     [tenantA, tenantB] = [seeded.rows[0].id, seeded.rows[1].id];
 
     const fakeBus = {
-      publish: (_topic: string, _envelope: EventEnvelope<unknown>) =>
-        Promise.resolve(),
+      publish: () => Promise.resolve(),
       subscribe: () => Promise.resolve({ stop: () => Promise.resolve() }),
     };
 

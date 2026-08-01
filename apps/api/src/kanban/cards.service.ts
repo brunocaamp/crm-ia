@@ -13,6 +13,7 @@ import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
 import type { CreateCardDto } from './dto/create-card.dto';
 import type { MoveCardDto } from './dto/move-card.dto';
 import type { UpdateCardDto } from './dto/update-card.dto';
+import { KanbanRealtimeService } from './kanban-realtime.service';
 import {
   CARD_CREATED_TOPIC,
   CARD_DELETED_TOPIC,
@@ -33,6 +34,7 @@ export class CardsService {
     private readonly tenantContext: TenantContextService,
     private readonly outboundContext: OutboundContextService,
     @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
+    private readonly realtime: KanbanRealtimeService,
   ) {}
 
   private get tenantId(): string {
@@ -192,6 +194,7 @@ export class CardsService {
       payload,
     );
     await this.eventBus.publish(CARD_MOVED_TOPIC, envelope);
+    await this.realtime.emit(envelope);
     return result.moved;
   }
 
@@ -295,11 +298,13 @@ export class CardsService {
     }
   }
 
+  // Bus duravel + fan-out efemero de realtime, mesmo envelope (ver BoardsService).
   private async publish(
     topic: string,
     payload: CardEventPayload,
   ): Promise<void> {
     const envelope = this.outboundContext.buildEventEnvelope(topic, payload);
     await this.eventBus.publish(topic, envelope);
+    await this.realtime.emit(envelope);
   }
 }

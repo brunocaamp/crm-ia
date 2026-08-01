@@ -8,6 +8,7 @@ import { PG_FOREIGN_KEY_VIOLATION, pgErrorCode } from '../db/pg-error';
 import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
 import type { CreateBoardDto } from './dto/create-board.dto';
 import type { UpdateBoardDto } from './dto/update-board.dto';
+import { KanbanRealtimeService } from './kanban-realtime.service';
 import {
   BOARD_CREATED_TOPIC,
   BOARD_DELETED_TOPIC,
@@ -25,6 +26,7 @@ export class BoardsService {
     private readonly tenantContext: TenantContextService,
     private readonly outboundContext: OutboundContextService,
     @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
+    private readonly realtime: KanbanRealtimeService,
   ) {}
 
   private get tenantId(): string {
@@ -157,11 +159,15 @@ export class BoardsService {
     return board;
   }
 
+  // Publica no bus duravel (automacoes/idempotencia) E no fan-out efemero de
+  // realtime, com o MESMO envelope. Realtime e best-effort: uma falha de Pub/Sub
+  // nunca desfaz o commit nem o evento duravel ja publicado.
   private async publish(
     topic: string,
     payload: BoardEventPayload,
   ): Promise<void> {
     const envelope = this.outboundContext.buildEventEnvelope(topic, payload);
     await this.eventBus.publish(topic, envelope);
+    await this.realtime.emit(envelope);
   }
 }

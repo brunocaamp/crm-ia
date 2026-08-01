@@ -1,13 +1,22 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { eq } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { TenantContextService } from '../context/tenant-context.service';
-import { tenants } from '../db/schema';
+import { memberships, roles, tenants, users } from '../db/schema';
 import { TenantDbService } from '../db/tenant-db.service';
 
 export interface CurrentTenant {
   id: string;
   name: string;
   slug: string;
+}
+
+// Membro do tenant, para atribuir cards (F3-T2) e outros seletores de pessoa.
+// `userId` (nao `id` da membership) porque e o que o card guarda em assignee_id.
+export interface TenantMember {
+  userId: string;
+  name: string;
+  email: string;
+  role: string;
 }
 
 // Leitura do tenant corrente para o shell do frontend mostrar um nome amigavel
@@ -35,5 +44,26 @@ export class TenantsService {
       throw new NotFoundException('Tenant nao encontrado');
     }
     return tenant;
+  }
+
+  // Membros do tenant corrente. Isolamento por RLS em tres camadas: a policy de
+  // SELECT de `memberships` recorta por tenant, `users` so aparece via membership
+  // do tenant, e `roles` e catalogo global. Nenhum WHERE de tenant explicito e
+  // necessario (nem confiavel) — a policy e a fronteira, como no resto do app.
+  async listMembers(): Promise<TenantMember[]> {
+    const tenantId = this.tenantContext.getTenantId();
+    return this.tenantDb.withTenant(tenantId, (tx) =>
+      tx
+        .select({
+          userId: users.id,
+          name: users.name,
+          email: users.email,
+          role: roles.slug,
+        })
+        .from(memberships)
+        .innerJoin(users, eq(users.id, memberships.userId))
+        .innerJoin(roles, eq(roles.id, memberships.roleId))
+        .orderBy(asc(users.name)),
+    );
   }
 }

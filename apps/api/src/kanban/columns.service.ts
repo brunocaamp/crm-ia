@@ -12,6 +12,7 @@ import { boardColumns, boards, cards } from '../db/schema';
 import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
 import type { CreateColumnDto } from './dto/create-column.dto';
 import type { UpdateColumnDto } from './dto/update-column.dto';
+import { KanbanRealtimeService } from './kanban-realtime.service';
 import {
   COLUMN_CREATED_TOPIC,
   COLUMN_DELETED_TOPIC,
@@ -28,6 +29,7 @@ export class ColumnsService {
     private readonly tenantContext: TenantContextService,
     private readonly outboundContext: OutboundContextService,
     @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
+    private readonly realtime: KanbanRealtimeService,
   ) {}
 
   private get tenantId(): string {
@@ -199,11 +201,13 @@ export class ColumnsService {
     }
   }
 
+  // Bus duravel + fan-out efemero de realtime, mesmo envelope (ver BoardsService).
   private async publish(
     topic: string,
     payload: ColumnEventPayload,
   ): Promise<void> {
     const envelope = this.outboundContext.buildEventEnvelope(topic, payload);
     await this.eventBus.publish(topic, envelope);
+    await this.realtime.emit(envelope);
   }
 }
