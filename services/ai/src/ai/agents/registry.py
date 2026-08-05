@@ -28,10 +28,12 @@ class AgentRegistry:
 
 def default_registry(settings: "Settings | None" = None) -> AgentRegistry:
     # import tardio evita ciclo (builtin importa definition/tool).
+    from ai.agents.builtin.automation_parser import automation_parser_agent
     from ai.agents.builtin.calculator import calculator_agent
     from ai.agents.builtin.explain_metric import explain_metric_agent
 
     explain_kwargs: dict = {}
+    parser_kwargs: dict = {}
     if settings is not None:
         explain_kwargs = {
             "model": settings.explain_metric_model,
@@ -39,4 +41,14 @@ def default_registry(settings: "Settings | None" = None) -> AgentRegistry:
             # 0 na env = cache desligado (o AgentDefinition exige TTL positivo).
             "cache_ttl_seconds": settings.explain_metric_cache_ttl_seconds or None,
         }
-    return AgentRegistry([calculator_agent(), explain_metric_agent(**explain_kwargs)])
+        parser_kwargs = {
+            "model": settings.automation_parser_model,
+            "cost_cap_usd": settings.automation_parser_cost_cap_usd,
+        }
+    return AgentRegistry(
+        [
+            calculator_agent(),
+            explain_metric_agent(**explain_kwargs),
+            automation_parser_agent(**parser_kwargs),
+        ]
+    )

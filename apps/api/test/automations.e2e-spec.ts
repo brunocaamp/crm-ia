@@ -6,6 +6,10 @@ import { Pool } from 'pg';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { configureApp } from '../src/app.config';
+import {
+  AiClientService,
+  type AutomationParseAgentResult,
+} from '../src/ai-client/ai-client.service';
 import { AppModule } from '../src/app.module';
 import { Role } from '../src/authz/role';
 import { EVENT_BUS } from '../src/bus/event-bus.interface';
@@ -54,6 +58,8 @@ describe('Automations (e2e)', () => {
   let tenantA: string;
   const tokenByRole = new Map<Role, string>();
   const events: CapturedEvent[] = [];
+  // Resultado que o AiClientService mockado devolve no /parse (mutavel por teste).
+  let parseResult: AutomationParseAgentResult;
 
   async function cleanup(): Promise<void> {
     await admin.query(
@@ -108,11 +114,21 @@ describe('Automations (e2e)', () => {
       subscribe: () => Promise.resolve({ stop: () => Promise.resolve() }),
     };
 
+    // Parser NL (F3-T4): o agente do services/ai e mockado no BFF — o e2e prova
+    // o wiring do endpoint (RBAC, tenant do contexto, validacao F3-T3 + resumo),
+    // nao a chamada HTTP nem a qualidade do LLM.
+    const fakeAiClient = {
+      parseAutomation: (): Promise<AutomationParseAgentResult> =>
+        Promise.resolve(parseResult),
+    };
+
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(EVENT_BUS)
       .useValue(fakeBus)
+      .overrideProvider(AiClientService)
+      .useValue(fakeAiClient)
       .compile();
     app = moduleFixture.createNestApplication();
     configureApp(app);
@@ -304,5 +320,112 @@ describe('Automations (e2e)', () => {
       if (previous === undefined) delete process.env.AUTOMATION_MAX_PER_TENANT;
       else process.env.AUTOMATION_MAX_PER_TENANT = previous;
     }
+  });
+
+  // --- Parser NL -> spec + confirmacao (F3-T4) -------------------------------
+
+  it('POST /parse exige OPERATOR (user comum = 403)', async () => {
+    await request(app.getHttpServer())
+      .post('/automations/parse')
+      .set('Authorization', auth(Role.USER))
+      .send({ utterance: 'me avise se o gasto passar de 100' })
+      .expect(403);
+  });
+
+  it('POST /parse: frase clara vira spec validada + resumo humano', async () => {
+    parseResult = {
+      runId: 'run-1',
+      status: 'completed',
+      reason: null,
+      cached: false,
+      kind: 'spec',
+      suggestedName: 'Gasto alto no Meta',
+      clarification: null,
+      spec: {
+        trigger: {
+          type: 'cron',
+          expression: '0 9 * * *',
+          timezone: 'America/Sao_Paulo',
+        },
+        source: 'meta_ads',
+        metric: 'spend',
+        condition: { operator: 'gt', threshold: 100 },
+        action: { type: 'notify', message: 'gasto alto' },
+        channels: ['in_app'],
+        scope: {},
+      },
+    };
+
+    const res = await request(app.getHttpServer())
+      .post('/automations/parse')
+      .set('Authorization', auth(Role.OPERATOR))
+      .send({ utterance: 'me avise no app se o gasto do Meta passar de 100' })
+      .expect(200);
+
+    const body = res.body as {
+      status: string;
+      summary: string;
+      suggestedName: string;
+      spec: { metric: string; source: string };
+    };
+    expect(body.status).toBe('parsed');
+    expect(body.spec.metric).toBe('spend');
+    expect(body.summary).toContain('Investimento (Meta Ads)');
+    expect(body.summary).toContain('passar de 100');
+    expect(body.suggestedName).toBe('Gasto alto no Meta');
+  });
+
+  it('POST /parse: frase ambigua devolve pedido de esclarecimento', async () => {
+    parseResult = {
+      runId: 'run-2',
+      status: 'completed',
+      reason: null,
+      cached: false,
+      kind: 'clarification',
+      suggestedName: null,
+      spec: null,
+      clarification: 'Qual metrica devo monitorar e a partir de qual valor?',
+    };
+
+    const res = await request(app.getHttpServer())
+      .post('/automations/parse')
+      .set('Authorization', auth(Role.OPERATOR))
+      .send({ utterance: 'faca alguma coisa com meus dados' })
+      .expect(200);
+
+    const body = res.body as { status: string; question: string };
+    expect(body.status).toBe('needs_clarification');
+    expect(body.question).toContain('metrica');
+  });
+
+  it('POST /parse: spec do agente que nao valida (F3-T3) volta como invalid', async () => {
+    parseResult = {
+      runId: 'run-3',
+      status: 'completed',
+      reason: null,
+      cached: false,
+      kind: 'spec',
+      suggestedName: null,
+      clarification: null,
+      spec: {
+        trigger: { type: 'cron', expression: '0 9 * * *' },
+        source: 'gsc',
+        metric: 'spend', // gsc nao emite spend
+        condition: { operator: 'gt', threshold: 1 },
+        action: { type: 'notify' },
+        channels: ['in_app'],
+        scope: {},
+      },
+    };
+
+    const res = await request(app.getHttpServer())
+      .post('/automations/parse')
+      .set('Authorization', auth(Role.OPERATOR))
+      .send({ utterance: 'gasto do search console acima de 1' })
+      .expect(200);
+
+    const body = res.body as { status: string; errors: string[] };
+    expect(body.status).toBe('invalid');
+    expect(Array.isArray(body.errors)).toBe(true);
   });
 });

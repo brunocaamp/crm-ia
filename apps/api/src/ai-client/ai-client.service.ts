@@ -102,6 +102,84 @@ interface AgentRunEnvelope {
 }
 
 const EXPLAIN_AGENT = 'explain_metric';
+const AUTOMATION_PARSER_AGENT = 'automation_parser';
+
+// --- Parser NL -> spec de automacao (F3-T4), consumido pelo modulo automations -
+
+// Uma entrada do catalogo de metricas que o BFF passa ao agente. Montada a
+// partir do registro da F2-T7 (fonte unica) — o services/ai nao conhece o
+// registro TS, entao ele viaja no input.
+export interface AutomationCatalogEntry {
+  id: string;
+  label: string;
+  description: string;
+  unit: string;
+  sources: string[];
+  filter_dimensions: string[];
+  available: boolean;
+}
+
+export interface AutomationParseAgentInput {
+  utterance: string;
+  catalog: AutomationCatalogEntry[];
+  defaultTimezone?: string;
+}
+
+// A spec como o agente a devolve: snake_case (Python idiomatico). O modulo
+// automations traduz para a forma camelCase que a `validateAutomationSpec`
+// (F3-T3) espera — o TS e a autoridade unica da spec.
+export interface ParsedAutomationSpecRaw {
+  trigger: {
+    type: 'cron' | 'event';
+    expression?: string | null;
+    timezone?: string | null;
+    event_type?: string | null;
+  };
+  source: string;
+  metric: string;
+  condition: {
+    operator: string;
+    threshold: number;
+    window_days?: number | null;
+    filters?: Record<string, string> | null;
+  };
+  action: {
+    type: string;
+    message?: string | null;
+    title?: string | null;
+    board_id?: string | null;
+    url?: string | null;
+  };
+  channels: string[];
+  scope: { project_id?: string | null; account_id?: string | null };
+}
+
+interface AutomationParseOutput {
+  kind: 'spec' | 'clarification';
+  spec?: ParsedAutomationSpecRaw | null;
+  suggested_name?: string | null;
+  clarification?: string | null;
+}
+
+/** Resultado bruto do run do parser — o modulo automations valida e resume. */
+export interface AutomationParseAgentResult {
+  runId: string;
+  status: 'completed' | 'failed';
+  reason: AgentStopReason | null;
+  cached: boolean;
+  /** null quando `status='failed'` (o guardrail disparou antes da saida). */
+  kind: 'spec' | 'clarification' | null;
+  spec: ParsedAutomationSpecRaw | null;
+  suggestedName: string | null;
+  clarification: string | null;
+}
+
+// Mesmo racional do explainTimeoutMs: o parse e um run de agente (segundos),
+// bem acima do timeout de 5s do HttpModule (proxies read-only da F1-T7).
+function parseTimeoutMs(): number {
+  const raw = Number(process.env.AI_AUTOMATION_PARSE_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 60_000;
+}
 
 // ⚠️ O HttpModule deste modulo tem timeout de 5s, dimensionado para os proxies
 // read-only da F1-T7. Um run de agente leva SEGUNDOS (o proprio agente tem
@@ -227,6 +305,69 @@ export class AiClientService {
       reason: envelope.reason ?? null,
       explanation:
         envelope.status === 'completed' ? (envelope.output ?? null) : null,
+    };
+  }
+
+  // BFF (F3-T4): roda o agente `automation_parser` para traduzir uma frase em
+  // spec. O tenant vem do contexto no controller e viaja como header (nunca no
+  // input). O catalogo de metricas e montado pelo chamador (modulo automations)
+  // a partir do registro TS e passa no input — o services/ai nao o conhece.
+  //
+  // Retorna o resultado BRUTO (spec snake_case ou clarification); a VALIDACAO
+  // (F3-T3) e o resumo humano ficam no modulo automations, nunca aqui.
+  async parseAutomation(
+    tenantId: string,
+    input: AutomationParseAgentInput,
+  ): Promise<AutomationParseAgentResult> {
+    const body = {
+      input: {
+        utterance: input.utterance,
+        catalog: input.catalog,
+        ...(input.defaultTimezone
+          ? { default_timezone: input.defaultTimezone }
+          : {}),
+      },
+    };
+
+    let envelope: AgentRunEnvelope & { output?: AutomationParseOutput | null };
+    try {
+      const response = await firstValueFrom(
+        this.http.post<
+          AgentRunEnvelope & { output?: AutomationParseOutput | null }
+        >(`/v1/agents/${AUTOMATION_PARSER_AGENT}/run`, body, {
+          headers: { 'X-Tenant-Id': tenantId },
+          timeout: parseTimeoutMs(),
+        }),
+      );
+      envelope = response.data;
+    } catch (error) {
+      // 🔒 Corpo de resposta de outro servico nunca e ecoado (mesma regra do
+      // explainMetric): so o status vai para o log.
+      const detail =
+        error instanceof AxiosError
+          ? error.response
+            ? `status ${error.response.status}`
+            : `sem resposta (${error.code ?? 'erro de rede'})`
+          : 'erro desconhecido';
+      this.logger.error(
+        `falha ao rodar o agente ${AUTOMATION_PARSER_AGENT}: ${detail}`,
+      );
+      throw new BadGatewayException(
+        'O servico de IA nao respondeu a traducao da automacao.',
+      );
+    }
+
+    const output =
+      envelope.status === 'completed' ? (envelope.output ?? null) : null;
+    return {
+      runId: envelope.run_id,
+      status: envelope.status,
+      cached: envelope.cached === true,
+      reason: envelope.reason ?? null,
+      kind: output?.kind ?? null,
+      spec: output?.spec ?? null,
+      suggestedName: output?.suggested_name ?? null,
+      clarification: output?.clarification ?? null,
     };
   }
 }

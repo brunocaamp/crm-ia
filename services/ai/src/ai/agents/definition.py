@@ -48,11 +48,17 @@ class AgentDefinition:
     mcp_servers: tuple[str, ...] = ()
     # TTL do cache de resultado do run (F2-T11). None = sem cache (default).
     cache_ttl_seconds: int | None = None
+    # Agente de SAIDA ESTRUTURADA pura (transform NL->JSON, F3-T4): nao usa
+    # ferramenta nenhuma — so o `finish` tool sintetico, sempre presente. Permite
+    # 0 tools estaticas, como um agente que declara `mcp_servers`. Isto e um
+    # INVARIANTE de construcao (nao um guardrail): AgentLimits — cost_cap,
+    # timeout, max_iterations, tokens/turno, parse_retries — segue inteiro em vigor.
+    structured_only: bool = False
 
     def __post_init__(self) -> None:
         if not _NAME_RE.match(self.name):
             raise ValueError(f"nome de agente invalido: {self.name!r} (slug a-z0-9_-)")
-        min_tools = 0 if self.mcp_servers else 1
+        min_tools = 0 if (self.mcp_servers or self.structured_only) else 1
         if not min_tools <= len(self.tools) <= _MAX_TOOLS:
             raise ValueError(
                 f"agente precisa de {min_tools}..{_MAX_TOOLS} ferramentas (tem {len(self.tools)})"

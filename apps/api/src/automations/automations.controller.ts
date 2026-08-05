@@ -13,9 +13,15 @@ import {
 } from '@nestjs/common';
 import { Role } from '../authz/role';
 import { Roles } from '../authz/roles.decorator';
+import { TenantContextService } from '../context/tenant-context.service';
+import {
+  AutomationParseService,
+  type AutomationParseResult,
+} from './automation-parse.service';
 import { AutomationsService } from './automations.service';
 import { ChangeStatusDto } from './dto/change-status.dto';
 import { CreateAutomationDto } from './dto/create-automation.dto';
+import { ParseAutomationDto } from './dto/parse-automation.dto';
 import { UpdateAutomationDto } from './dto/update-automation.dto';
 
 // Módulo de automações é operator+ (ver NAV_ITEMS do front). Matriz:
@@ -24,7 +30,22 @@ import { UpdateAutomationDto } from './dto/update-automation.dto';
 // CLAUDE.md sobre efeito colateral); apagar = Admin.
 @Controller('automations')
 export class AutomationsController {
-  constructor(private readonly automations: AutomationsService) {}
+  constructor(
+    private readonly automations: AutomationsService,
+    private readonly parser: AutomationParseService,
+    private readonly tenantContext: TenantContextService,
+  ) {}
+
+  // Traduz uma frase em spec de automacao (F3-T4). READ-ONLY: nao cria nem
+  // ativa nada — devolve a spec validada + o resumo humano (ou um pedido de
+  // esclarecimento). A confirmacao e um passo seguinte do cliente (POST / +
+  // status). O tenant vem SEMPRE do contexto, nunca do corpo.
+  @Post('parse')
+  @Roles(Role.OPERATOR)
+  @HttpCode(HttpStatus.OK)
+  parse(@Body() dto: ParseAutomationDto): Promise<AutomationParseResult> {
+    return this.parser.parse(this.tenantContext.getTenantId(), dto.utterance);
+  }
 
   @Get()
   @Roles(Role.OPERATOR)

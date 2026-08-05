@@ -60,13 +60,19 @@ _FINISH_DESCRIPTION = (
 _FINISH_RETRY_HINT = "corrija os campos conforme o schema de saida e chame 'finish' de novo"
 
 
-def _combine_tools(base: tuple[Tool, ...], extra: tuple[Tool, ...]) -> tuple[Tool, ...]:
+def _combine_tools(
+    base: tuple[Tool, ...], extra: tuple[Tool, ...], *, min_tools: int
+) -> tuple[Tool, ...]:
     """Junta tools do agente + de runtime. Invariante (nao guardrail): total em
-    1..10, sem nomes duplicados, e nenhum colidindo com a tool reservada 'finish'."""
+    min_tools..10, sem nomes duplicados, e nenhum colidindo com a tool reservada
+    'finish'. `min_tools` e 0 para agente de saida estruturada pura ou que resolve
+    tools de MCP em runtime (o `finish` sintetico sempre existe em `tool_defs`),
+    1 para o agente ReAct comum."""
     combined = (*base, *extra)
-    if not 1 <= len(combined) <= _MAX_TOOLS:
+    if not min_tools <= len(combined) <= _MAX_TOOLS:
         raise ValueError(
-            f"total de ferramentas precisa estar em 1..{_MAX_TOOLS} (tem {len(combined)})"
+            f"total de ferramentas precisa estar em {min_tools}..{_MAX_TOOLS} "
+            f"(tem {len(combined)})"
         )
     names = [t.name for t in combined]
     if len(set(names)) != len(names):
@@ -114,9 +120,12 @@ class AgentExecutor:
         parse_retries = 0
 
         # Tools do agente + tools de runtime (ex.: MCP do tenant, F1-T5). O teto
-        # de 1..10 e um INVARIANTE de construcao (como AgentDefinition.__post_init__),
-        # nao um guardrail de runtime — caller que compoe extra_tools respeita.
-        all_tools = _combine_tools(agent.tools, extra_tools)
+        # de min..10 e um INVARIANTE de construcao (como AgentDefinition.__post_init__),
+        # nao um guardrail de runtime — caller que compoe extra_tools respeita. O
+        # piso e 0 quando o agente resolve tools em runtime (mcp_servers) ou e de
+        # saida estruturada pura (F3-T4): nos dois casos zero tools estaticas e ok.
+        min_tools = 0 if (agent.mcp_servers or agent.structured_only) else 1
+        all_tools = _combine_tools(agent.tools, extra_tools, min_tools=min_tools)
         finish_def = ToolDef(
             function=FunctionDef(
                 name=FINISH_TOOL_NAME,

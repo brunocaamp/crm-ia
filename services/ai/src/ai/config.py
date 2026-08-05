@@ -90,6 +90,10 @@ class Settings:
     # TTL do cache do resultado da explicacao (0 = sem cache).
     explain_metric_cache_ttl_seconds: int = 900
     explain_metric_model: str = "balanced"
+    # --- Agente "automation_parser" (F3-T4) ---
+    # Cost cap POR PARSE (guardrail do run). O parse e barato: uma frase -> spec.
+    automation_parser_cost_cap_usd: float = 0.05
+    automation_parser_model: str = "balanced"
 
 
 def _usd_env_to_micro(env_name: str, default_usd: str) -> int:
@@ -136,4 +140,8 @@ def load_settings() -> Settings:
             os.environ.get("AI_EXPLAIN_METRIC_CACHE_TTL_SECONDS") or "900"
         ),
         explain_metric_model=os.environ.get("AI_EXPLAIN_METRIC_MODEL") or "balanced",
+        automation_parser_cost_cap_usd=float(
+            os.environ.get("AI_AUTOMATION_PARSER_COST_CAP_USD") or "0.05"
+        ),
+        automation_parser_model=os.environ.get("AI_AUTOMATION_PARSER_MODEL") or "balanced",
     )

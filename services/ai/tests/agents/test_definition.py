@@ -47,6 +47,13 @@ def test_zero_tools_rejected() -> None:
         _agent(tools=())
 
 
+def test_structured_only_allows_zero_tools() -> None:
+    # Agente de saida estruturada pura (F3-T4): 0 tools estaticas e valido.
+    agent = _agent(tools=(), structured_only=True)
+    assert agent.tools == ()
+    assert agent.structured_only is True
+
+
 def test_more_than_ten_tools_rejected() -> None:
     with pytest.raises(ValueError, match="1..10"):
         _agent(tools=tuple(_tool(f"t{i}") for i in range(11)))
