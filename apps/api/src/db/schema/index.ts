@@ -1,3 +1,8 @@
+export {
+  automationStatusEnum,
+  automationVersions,
+  automations,
+} from './automations';
 export { boardColumns, boards, cardPriorityEnum, cards } from './kanban';
 export { conversations } from './conversations';
 export {

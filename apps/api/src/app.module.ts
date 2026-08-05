@@ -4,6 +4,7 @@ import { AiClientModule } from './ai-client/ai-client.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { AuthModule } from './auth/auth.module';
+import { AutomationsModule } from './automations/automations.module';
 import { JwtAuthGuard } from './auth/guards/jwt-auth.guard';
 import { RolesGuard } from './authz/roles.guard';
 import { ContextModule } from './context/context.module';
@@ -38,6 +39,7 @@ import { TenantsModule } from './tenants/tenants.module';
     MetricsModule,
     DashboardsModule,
     KanbanModule,
+    AutomationsModule,
     MemoryModule,
     TenantsModule,
     HealthModule,
