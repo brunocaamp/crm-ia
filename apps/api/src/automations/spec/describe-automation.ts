@@ -34,6 +34,18 @@ const OPERATOR_PHRASES: Readonly<Record<ConditionOperator, string>> = {
   neq: 'for diferente de',
 };
 
+// As mesmas comparações no passado — para descrever o que JÁ aconteceu numa
+// execução ("o CPL ficou em 62,50 e passou de 50"). Duas tabelas em vez de
+// conjugar na hora: tradução é dado, não lógica.
+const OPERATOR_OUTCOME_PHRASES: Readonly<Record<ConditionOperator, string>> = {
+  gt: 'passou de',
+  gte: 'atingiu',
+  lt: 'ficou abaixo de',
+  lte: 'ficou em ou abaixo de',
+  eq: 'ficou igual a',
+  neq: 'ficou diferente de',
+};
+
 const CHANNEL_PHRASES: Readonly<Record<AutomationChannel, string>> = {
   in_app: 'no app',
   email: 'por e-mail',
@@ -158,9 +170,31 @@ function describeScope(spec: AutomationSpec): string {
 }
 
 /**
- * Frase unica de confirmacao para uma spec VALIDADA. Deterministica e pura:
+ * Frase do que ACONTECEU numa execucao (F3-T5): o numero observado ao lado do
+ * limiar. Tambem pura — a notificacao que a F3-T6 vai entregar descreve o
+ * mesmo que o run gravou, nunca um texto gerado por modelo.
+ */
+export function describeAutomationOutcome(
+  spec: AutomationSpec,
+  observedValue: number | null,
+): string {
+  const unit = metricUnit(spec.metric);
+  const sourceLabel = SOURCE_LABELS[spec.source] ?? spec.source;
+  const metric = `${metricLabel(spec.metric)} (${sourceLabel})`;
+  const threshold = formatThreshold(spec.condition.threshold, unit);
+  if (observedValue === null) {
+    return `${metric}: sem dado na janela avaliada.`;
+  }
+  return (
+    `${metric} ficou em ${formatThreshold(observedValue, unit)} e ` +
+    `${OPERATOR_OUTCOME_PHRASES[spec.condition.operator]} ${threshold}.`
+  );
+}
+
+/**
+ * Frase única de confirmação para uma spec VALIDADA. Determinística e pura:
  * a mesma spec sempre gera o mesmo texto, e o texto descreve exatamente o que
- * a automacao fara.
+ * a automação fará.
  */
 export function describeAutomationSpec(spec: AutomationSpec): string {
   const sourceLabel = SOURCE_LABELS[spec.source] ?? spec.source;

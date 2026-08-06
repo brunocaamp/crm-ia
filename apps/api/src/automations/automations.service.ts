@@ -11,6 +11,8 @@ import { OutboundContextService } from '../context/outbound-context.service';
 import { TenantContextService } from '../context/tenant-context.service';
 import { automationVersions, automations, projects } from '../db/schema';
 import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
+import { MetricQueryError } from '../metrics/query/metric-plan';
+import { assertRunnable } from './runtime/metric-request';
 import type { CreateAutomationDto } from './dto/create-automation.dto';
 import type { UpdateAutomationDto } from './dto/update-automation.dto';
 import {
@@ -197,7 +199,7 @@ export class AutomationsService {
       }
       // Defesa em profundidade: uma automação nunca fica ativa com spec inválida.
       if (status === 'active') {
-        this.validate(current.spec);
+        this.assertExecutable(this.validate(current.spec));
       }
       const [row] = await tx
         .update(automations)
@@ -241,6 +243,25 @@ export class AutomationsService {
         throw new BadRequestException({
           message: 'spec de automacao invalida',
           errors: error.errors,
+        });
+      }
+      throw error;
+    }
+  }
+
+  // Ativar = a partir de agora isto vai RODAR sozinho, então a spec precisa ser
+  // executável, não só bem formada (F3-T5). Ex.: `cpa` exige `action_type` e
+  // `level` fixados (F2-T7) — sem esta checagem a automação ficaria `active` e
+  // falharia em TODA execução, e o gestor só descobriria pelo ledger de runs.
+  private assertExecutable(spec: AutomationSpec): void {
+    try {
+      assertRunnable(spec);
+    } catch (error) {
+      if (error instanceof MetricQueryError) {
+        // A MENSAGEM da camada semântica é o que ensina a corrigir a spec.
+        throw new BadRequestException({
+          message: 'spec de automacao nao e executavel',
+          errors: [error.message],
         });
       }
       throw error;

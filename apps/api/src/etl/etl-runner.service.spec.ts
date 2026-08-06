@@ -46,12 +46,17 @@ function build(adapter: SourceAdapter | null) {
   }));
   const credentials = { forTenant } as unknown as AdapterCredentialsService;
 
+  // Anuncio da rodada (`metrics.ingested`, F3-T5): o teste so precisa capturar
+  // que saiu — a entrega e do bus.
+  const publish = jest.fn(() => Promise.resolve());
+
   const service = new EtlRunnerService(
     jobs,
     registry,
     sink,
     {} as unknown as EtlHttpClient,
     credentials,
+    { publish },
   );
   return {
     service,
@@ -61,6 +66,7 @@ function build(adapter: SourceAdapter | null) {
     upsert,
     forTenant,
     accessToken,
+    publish,
   };
 }
 

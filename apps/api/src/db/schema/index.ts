@@ -1,5 +1,9 @@
 export {
+  automationKillSwitch,
+  automationRunStatusEnum,
+  automationRuns,
   automationStatusEnum,
+  automationTriggerKindEnum,
   automationVersions,
   automations,
 } from './automations';

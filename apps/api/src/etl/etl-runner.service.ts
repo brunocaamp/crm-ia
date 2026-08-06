@@ -1,9 +1,24 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { Inject, Injectable, Logger } from '@nestjs/common';
+import type { EventEnvelope } from '@crm-ia/shared';
+import { EVENT_BUS, type EventPublisher } from '../bus/event-bus.interface';
 import { AdapterCredentialsService } from './adapter-credentials.service';
 import { AdapterRegistry } from './adapter.registry';
 import { EtlHttpClient, EtlHttpError } from './etl-http.client';
 import { EtlJobsService } from './etl-jobs.service';
 import { MetricsSinkService } from './metrics-sink.service';
+
+// Contrato definido no PUBLISHER (mesma direcao de ETL_JOB_REQUESTED_TOPIC):
+// "novos dados desta fonte chegaram, reavalie". E o gatilho por evento que a
+// allowlist da F3-T3 declarou e que a F3-T5 consome nas automacoes.
+export const METRICS_INGESTED_TOPIC = 'metrics.ingested';
+
+export interface MetricsIngestedPayload {
+  jobId: string;
+  source: string;
+  accountId: string;
+  pointsIngested: number;
+}
 
 const DEFAULT_MAX_ATTEMPTS = 5;
 
@@ -52,6 +67,7 @@ export class EtlRunnerService {
     private readonly sink: MetricsSinkService,
     private readonly http: EtlHttpClient,
     private readonly credentials: AdapterCredentialsService,
+    @Inject(EVENT_BUS) private readonly eventBus: EventPublisher,
   ) {}
 
   async run(tenantId: string, jobId: string): Promise<RunOutcome> {
@@ -108,6 +124,15 @@ export class EtlRunnerService {
       this.logger.log(
         `job ${jobId} (tenant ${tenantId}): ${ingested} pontos de ${job.source}`,
       );
+      // Anuncia a rodada DEPOIS de gravar (mesma ordem "evento apos o commit"
+      // dos servicos de negocio): quem reagir ja encontra os pontos no banco.
+      // Falha ao publicar nao invalida a ingestao — o job continua succeeded.
+      await this.announceIngestion(tenantId, {
+        jobId,
+        source: job.source,
+        accountId: job.accountId,
+        pointsIngested: ingested,
+      });
       return { status: 'succeeded', pointsIngested: ingested };
     } catch (error) {
       const reason = sanitizeReason(error);
@@ -122,6 +147,27 @@ export class EtlRunnerService {
       // Relanca: o consumer nao da ACK e o bus redelivra (XAUTOCLAIM). O corte
       // por `attempts` acima e o que impede o loop eterno.
       throw error;
+    }
+  }
+
+  private async announceIngestion(
+    tenantId: string,
+    payload: MetricsIngestedPayload,
+  ): Promise<void> {
+    const envelope: EventEnvelope<MetricsIngestedPayload> = {
+      eventId: randomUUID(),
+      type: METRICS_INGESTED_TOPIC,
+      tenantId,
+      occurredAt: new Date().toISOString(),
+      payload,
+    };
+    try {
+      await this.eventBus.publish(METRICS_INGESTED_TOPIC, envelope);
+    } catch (error) {
+      const kind = error instanceof Error ? error.name : typeof error;
+      this.logger.warn(
+        `job ${payload.jobId}: ingestao gravada, mas o anuncio falhou [${kind}]`,
+      );
     }
   }
 }

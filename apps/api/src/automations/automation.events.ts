@@ -23,3 +23,27 @@ export interface AutomationUpdatedEventPayload extends AutomationEventPayload {
 export interface AutomationStatusChangedEventPayload extends AutomationEventPayload {
   status: 'draft' | 'active' | 'paused';
 }
+
+// --- Execução (F3-T5) ------------------------------------------------------
+
+// Trabalho a executar. Publicado pelo scheduler (cron), pelo consumidor de
+// gatilhos (evento) e pelo disparo manual; consumido pelo worker de execução.
+// O `runId` já existe no Postgres quando este evento sai — é o que faz a
+// execução sobreviver a um reinício.
+export const AUTOMATION_RUN_REQUESTED_TOPIC = 'automation.run.requested';
+
+export interface AutomationRunRequestedPayload {
+  automationId: string;
+  runId: string;
+}
+
+// 🔒 SEAM da F3-T6: a condição bateu e a ação DEVE acontecer. Este card publica;
+// quem entrega (e-mail/Slack/webhook/card) é a F3-T6, sob revisão humana.
+export const AUTOMATION_ACTION_REQUESTED_TOPIC = 'automation.action.requested';
+
+export interface AutomationActionRequestedPayload {
+  automationId: string;
+  runId: string;
+  actionType: string;
+  channels: readonly string[];
+}

@@ -7,7 +7,15 @@ import type { App } from 'supertest/types';
 import { configureApp } from '../src/app.config';
 import { AppModule } from '../src/app.module';
 import { EVENT_BUS } from '../src/bus/event-bus.interface';
-import { automationVersions, automations } from '../src/db/schema';
+import { AutomationRunsService } from '../src/automations/automation-runs.service';
+import { AutomationKillSwitchService } from '../src/automations/kill-switch.service';
+import type { AutomationSpec } from '../src/automations/spec/automation-spec';
+import {
+  automationKillSwitch,
+  automationRuns,
+  automationVersions,
+  automations,
+} from '../src/db/schema';
 import { TenantDbService } from '../src/db/tenant-db.service';
 
 // Isolamento por tenant das automações (F3-T3), em duas camadas:
@@ -231,6 +239,76 @@ describe('Automations — isolamento por tenant (e2e)', () => {
           tenantId: tenantB, // <- o ponto do teste
           name: 'cross-tenant',
           spec: validSpec(),
+        }),
+      ),
+      /row-level security/i,
+    );
+  });
+
+  // --- Execução (F3-T5): ledger e kill switch ---
+
+  it('A não lê as execuções do B (HTTP 404 e SELECT cru sob RLS)', async () => {
+    const runs = app.get(AutomationRunsService);
+    const enqueue = (tenantId: string, automationId: string) =>
+      runs.enqueue(tenantId, {
+        automationId,
+        automationVersion: 1,
+        spec: validSpec() as unknown as AutomationSpec,
+        triggerKind: 'manual',
+        dedupeKey: `iso:${randomUUID()}`,
+        scheduledAt: new Date(),
+      });
+    const runA = await enqueue(tenantA, automationA);
+    const runB = await enqueue(tenantB, automationB);
+
+    // O ledger de uma automação alheia nem existe para o A.
+    await request(app.getHttpServer())
+      .get(`/automations/${automationB}/runs`)
+      .set('Authorization', asA())
+      .expect(404);
+
+    // Sem WHERE de tenant DE PROPÓSITO: quem filtra é a policy.
+    const rows = await tenantDb.withTenant(tenantA, (tx) =>
+      tx.select().from(automationRuns),
+    );
+    expect(rows.map((r) => r.id)).toContain(runA.run.id);
+    expect(rows.map((r) => r.id)).not.toContain(runB.run.id);
+  });
+
+  it('o kill switch do B não para o A (e A não lê o do B)', async () => {
+    // O switch é por tenant: parar um workspace nunca cala o outro.
+    const killSwitch = app.get(AutomationKillSwitchService);
+    await killSwitch.set(tenantB, true, 'incidente do B', null);
+
+    expect((await killSwitch.stoppedFor(tenantA)).stopped).toBe(false);
+    expect((await killSwitch.stoppedFor(tenantB)).stopped).toBe(true);
+
+    const rows = await tenantDb.withTenant(tenantA, (tx) =>
+      tx.select().from(automationKillSwitch),
+    );
+    expect(rows.every((r) => r.tenantId !== tenantB)).toBe(true);
+  });
+
+  it('sem contexto de tenant, o app_user lê zero execuções (fail-closed)', async () => {
+    expect(
+      (await appPool.query('SELECT * FROM automation_runs')).rows,
+    ).toHaveLength(0);
+    expect(
+      (await appPool.query('SELECT * FROM automation_kill_switch')).rows,
+    ).toHaveLength(0);
+  });
+
+  it('WITH CHECK: A não grava execução carimbada com o tenant do B', async () => {
+    await expectRejection(
+      tenantDb.withTenant(tenantA, (tx) =>
+        tx.insert(automationRuns).values({
+          tenantId: tenantB, // <- o ponto do teste
+          automationId: automationA,
+          automationVersion: 1,
+          spec: validSpec(),
+          triggerKind: 'manual',
+          dedupeKey: `cross:${randomUUID()}`,
+          scheduledAt: new Date(),
         }),
       ),
       /row-level security/i,
