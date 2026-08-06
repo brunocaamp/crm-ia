@@ -7,14 +7,19 @@ import type { App } from 'supertest/types';
 import { configureApp } from '../src/app.config';
 import { AppModule } from '../src/app.module';
 import { EVENT_BUS } from '../src/bus/event-bus.interface';
+import { ActionPolicyService } from '../src/automations/action-policy.service';
+import { AutomationActionsService } from '../src/automations/automation-actions.service';
 import { AutomationRunsService } from '../src/automations/automation-runs.service';
 import { AutomationKillSwitchService } from '../src/automations/kill-switch.service';
 import type { AutomationSpec } from '../src/automations/spec/automation-spec';
+import { NotificationsService } from '../src/notifications/notifications.service';
 import {
+  automationActions,
   automationKillSwitch,
   automationRuns,
   automationVersions,
   automations,
+  notifications,
 } from '../src/db/schema';
 import { TenantDbService } from '../src/db/tenant-db.service';
 
@@ -86,6 +91,14 @@ describe('Automations — isolamento por tenant (e2e)', () => {
   async function cleanup(): Promise<void> {
     await admin.query(
       `DELETE FROM automations WHERE tenant_id IN (SELECT id FROM tenants WHERE slug LIKE 'auto-iso-%')`,
+    );
+    // Notificações e políticas não penduram na automação (só somem com o
+    // tenant), então a limpeza é explícita.
+    await admin.query(
+      `DELETE FROM notifications WHERE tenant_id IN (SELECT id FROM tenants WHERE slug LIKE 'auto-iso-%')`,
+    );
+    await admin.query(
+      `DELETE FROM automation_action_policies WHERE tenant_id IN (SELECT id FROM tenants WHERE slug LIKE 'auto-iso-%')`,
     );
     await admin.query(
       `DELETE FROM memberships WHERE tenant_id IN (SELECT id FROM tenants WHERE slug LIKE 'auto-iso-%')`,
@@ -309,6 +322,127 @@ describe('Automations — isolamento por tenant (e2e)', () => {
           triggerKind: 'manual',
           dedupeKey: `cross:${randomUUID()}`,
           scheduledAt: new Date(),
+        }),
+      ),
+      /row-level security/i,
+    );
+  });
+
+  // --- Ações, política de HITL e notificações (F3-T6) ---
+
+  it('A não lê as ações do B (HTTP 404 e SELECT cru sob RLS)', async () => {
+    const runs = app.get(AutomationRunsService);
+    const actions = app.get(AutomationActionsService);
+
+    const seedAction = async (tenantId: string, automationId: string) => {
+      const { run } = await runs.enqueue(tenantId, {
+        automationId,
+        automationVersion: 1,
+        spec: validSpec() as unknown as AutomationSpec,
+        triggerKind: 'manual',
+        dedupeKey: `iso-action:${randomUUID()}`,
+        scheduledAt: new Date(),
+      });
+      const { action } = await actions.record(tenantId, {
+        automationId,
+        runId: run.id,
+        actionType: 'notify',
+        risk: 'low',
+        hitlLevel: 'approve',
+        minApproverRole: 'operator',
+        status: 'pending',
+        payload: { summary: 'x' },
+      });
+      return action;
+    };
+    const actionA = await seedAction(tenantA, automationA);
+    const actionB = await seedAction(tenantB, automationB);
+
+    await request(app.getHttpServer())
+      .get(`/automations/actions/${actionB.id}`)
+      .set('Authorization', asA())
+      .expect(404);
+
+    const rows = await tenantDb.withTenant(tenantA, (tx) =>
+      tx.select().from(automationActions),
+    );
+    expect(rows.map((row) => row.id)).toContain(actionA.id);
+    expect(rows.map((row) => row.id)).not.toContain(actionB.id);
+  });
+
+  it('a política de HITL de um tenant não vaza para o outro', async () => {
+    // Autonomia concedida por B não pode tornar a ação de A autônoma.
+    const policies = app.get(ActionPolicyService);
+    await policies.set(tenantB, 'notify', { level: 'autonomous' }, null);
+
+    expect((await policies.resolve(tenantA, 'notify')).level).toBe('approve');
+    expect((await policies.resolve(tenantB, 'notify')).level).toBe(
+      'autonomous',
+    );
+  });
+
+  it('as notificações do B são invisíveis para o A', async () => {
+    const service = app.get(NotificationsService);
+    const userA = (
+      await admin.query<{ user_id: string }>(
+        `SELECT user_id FROM memberships WHERE tenant_id = $1 LIMIT 1`,
+        [tenantA],
+      )
+    ).rows[0].user_id;
+    const userB = (
+      await admin.query<{ user_id: string }>(
+        `SELECT user_id FROM memberships WHERE tenant_id = $1 LIMIT 1`,
+        [tenantB],
+      )
+    ).rows[0].user_id;
+
+    await service.create(tenantA, {
+      userId: userA,
+      kind: 'automation.alert',
+      title: 'A',
+      body: 'a',
+    });
+    const forB = await service.create(tenantB, {
+      userId: userB,
+      kind: 'automation.alert',
+      title: 'B',
+      body: 'b',
+    });
+
+    const rows = await tenantDb.withTenant(tenantA, (tx) =>
+      tx.select().from(notifications),
+    );
+    expect(rows.map((row) => row.id)).not.toContain(forB.id);
+    expect(rows.every((row) => row.tenantId === tenantA)).toBe(true);
+  });
+
+  it('sem contexto de tenant, o app_user lê zero ações/notificações (fail-closed)', async () => {
+    expect(
+      (await appPool.query('SELECT * FROM automation_actions')).rows,
+    ).toHaveLength(0);
+    expect(
+      (await appPool.query('SELECT * FROM notifications')).rows,
+    ).toHaveLength(0);
+    expect(
+      (await appPool.query('SELECT * FROM automation_action_policies')).rows,
+    ).toHaveLength(0);
+  });
+
+  it('WITH CHECK: A não grava notificação carimbada com o tenant do B', async () => {
+    const userA = (
+      await admin.query<{ user_id: string }>(
+        `SELECT user_id FROM memberships WHERE tenant_id = $1 LIMIT 1`,
+        [tenantA],
+      )
+    ).rows[0].user_id;
+    await expectRejection(
+      tenantDb.withTenant(tenantA, (tx) =>
+        tx.insert(notifications).values({
+          tenantId: tenantB, // <- o ponto do teste
+          userId: userA,
+          kind: 'automation.alert',
+          title: 'cross-tenant',
+          body: 'x',
         }),
       ),
       /row-level security/i,

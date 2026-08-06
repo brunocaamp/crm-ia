@@ -2,13 +2,22 @@ import { Module } from '@nestjs/common';
 import { AiClientModule } from '../ai-client/ai-client.module';
 import { BusModule } from '../bus/bus.module';
 import { DbModule } from '../db/db.module';
+import { KanbanModule } from '../kanban/kanban.module';
 import { MetricsModule } from '../metrics/metrics.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { RedisModule } from '../redis/redis.module';
+import { ActionPolicyService } from './action-policy.service';
+import { CreateTaskActionHandler } from './actions/create-task.handler';
+import { NotifyActionHandler } from './actions/notify.handler';
+import { AutomationActionConsumer } from './automation-action.consumer';
+import { AutomationActionExecutor } from './automation-action.executor';
 import {
   AUTOMATION_ACTION_SINK,
   EventAutomationActionSink,
 } from './automation-action.sink';
+import { AutomationActionsService } from './automation-actions.service';
 import { AutomationLifecycleConsumer } from './automation-lifecycle.consumer';
+import { AutomationRecipientsService } from './automation-recipients.service';
 import { AutomationLookupService } from './automation-lookup.service';
 import { AutomationParseService } from './automation-parse.service';
 import { AutomationRunConsumer } from './automation-run.consumer';
@@ -27,10 +36,22 @@ import { AutomationKillSwitchService } from './kill-switch.service';
 //
 // O `MetricsModule` entra porque o executor lê a métrica pela camada semântica
 // IN-PROCESS — a mesma que a tela e a tool MCP usam, nunca um segundo caminho
-// até o número. O sink de ação é injetado por TOKEN: a entrega de verdade é a
-// F3-T6 e troca esta implementação sem tocar no executor.
+// até o número.
+//
+// F3-T6: o sink continua publicando o evento (seam intocado) e o
+// `AutomationActionConsumer` é quem agora o consome, aplica o HITL e chama os
+// handlers. `KanbanModule` entra para REUSAR `CardsService`/`ColumnsService`
+// (nunca escrever card à mão) e `NotificationsModule` para in-app + e-mail.
 @Module({
-  imports: [DbModule, BusModule, RedisModule, MetricsModule, AiClientModule],
+  imports: [
+    DbModule,
+    BusModule,
+    RedisModule,
+    MetricsModule,
+    AiClientModule,
+    KanbanModule,
+    NotificationsModule,
+  ],
   controllers: [AutomationsController],
   providers: [
     AutomationsService,
@@ -44,6 +65,14 @@ import { AutomationKillSwitchService } from './kill-switch.service';
     AutomationLifecycleConsumer,
     AutomationTriggerConsumer,
     AutomationRunConsumer,
+    // Ações + human-in-the-loop (F3-T6).
+    AutomationActionsService,
+    ActionPolicyService,
+    AutomationRecipientsService,
+    NotifyActionHandler,
+    CreateTaskActionHandler,
+    AutomationActionExecutor,
+    AutomationActionConsumer,
   ],
 })
 export class AutomationsModule {}

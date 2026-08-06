@@ -220,3 +220,120 @@ export const automationKillSwitch = pgTable(
     }),
   ],
 ).enableRLS();
+
+// --- Ações + human-in-the-loop (F3-T6) -------------------------------------
+
+// Desfecho de uma ação. `pending` = esperando o clique humano; `suggested` =
+// registrada como sugestão e nunca executável; `unsupported` = tipo que o
+// executor não realiza (hoje, webhook). Separar os três de `failed` é o que
+// deixa a auditoria legível: "não aconteceu" tem motivos muito diferentes.
+export const automationActionStatusEnum = pgEnum('automation_action_status', [
+  'pending',
+  'suggested',
+  'executed',
+  'rejected',
+  'failed',
+  'unsupported',
+]);
+
+// 🔒 Trilha de auditoria E fila de aprovação na MESMA tabela: toda ação que a
+// automação quis fazer vira uma linha, executada ou não. As linhas só transitam
+// de status (nada é apagado) — se a fila fosse uma tabela separada, "o que foi
+// pedido" e "o que aconteceu" poderiam divergir, que é justamente o que uma
+// auditoria não pode permitir.
+//
+// `risk` e `hitl_level` são CONGELADOS aqui no momento do pedido: mudar a
+// política depois não pode reescrever a história de como aquela ação foi (ou
+// não foi) autorizada.
+export const automationActions = pgTable(
+  'automation_actions',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    automationId: uuid('automation_id')
+      .notNull()
+      .references(() => automations.id, { onDelete: 'cascade' }),
+    runId: uuid('run_id')
+      .notNull()
+      .references(() => automationRuns.id, { onDelete: 'cascade' }),
+    // `text` e não enum pelo mesmo motivo de `source` em metric_points: a lista
+    // de tipos vive no código (allowlist da spec) e cresce com handlers novos.
+    actionType: text('action_type').notNull(),
+    risk: text('risk').notNull(),
+    hitlLevel: text('hitl_level').notNull(),
+    // Papel exigido para aprovar NAQUELE momento. Congelado junto do nível: a
+    // pergunta de auditoria "quem podia aprovar isto?" tem de ter resposta
+    // mesmo depois de a política mudar.
+    minApproverRole: text('min_approver_role').notNull(),
+    status: automationActionStatusEnum('status').notNull().default('pending'),
+    // O que seria feito: ação da spec + número observado + janela + o resumo
+    // determinístico da F3-T5. É o que o humano lê antes de aprovar.
+    payload: jsonb('payload').notNull(),
+    result: jsonb('result'),
+    error: text('error'),
+    // Quem "assina" a execução: o criador da automação (autônoma) ou o
+    // aprovador. Uma ação sempre tem dono.
+    actorUserId: uuid('actor_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    decidedBy: uuid('decided_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    requestedAt: timestamp('requested_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    decidedAt: timestamp('decided_at', { withTimezone: true }),
+    executedAt: timestamp('executed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    // Uma execução pede no máximo UMA ação: o redelivery do evento reusa a
+    // linha em vez de notificar/criar tarefa duas vezes.
+    unique('automation_actions_run_uq').on(t.tenantId, t.runId),
+    index('automation_actions_status_idx').on(t.tenantId, t.status),
+    pgPolicy('automation_actions_tenant_isolation', {
+      as: 'permissive',
+      for: 'all',
+      using: sql`tenant_id = ${currentTenantId}`,
+      withCheck: sql`tenant_id = ${currentTenantId}`,
+    }),
+  ],
+).enableRLS();
+
+// A ÚNICA coisa configurável do HITL: por tipo de ação, o degrau da escada e o
+// papel mínimo que aprova. Os tetos por risco (alto risco nunca autônomo, piso
+// de aprovador) moram em `runtime/action-policy.ts` e são aplicados na escrita
+// E na leitura — esta tabela nunca é a última palavra.
+export const automationActionPolicies = pgTable(
+  'automation_action_policies',
+  {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    actionType: text('action_type').notNull(),
+    level: text('level').notNull(),
+    minApproverRole: text('min_approver_role').notNull(),
+    updatedBy: uuid('updated_by').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (t) => [
+    unique('automation_action_policies_pk').on(t.tenantId, t.actionType),
+    pgPolicy('automation_action_policies_tenant_isolation', {
+      as: 'permissive',
+      for: 'all',
+      using: sql`tenant_id = ${currentTenantId}`,
+      withCheck: sql`tenant_id = ${currentTenantId}`,
+    }),
+  ],
+).enableRLS();

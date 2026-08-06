@@ -29,5 +29,9 @@ import { KanbanRealtimeService } from './kanban-realtime.service';
     CardsService,
     KanbanRealtimeService,
   ],
+  // Exportados para a acao `create_task` das automacoes (F3-T6) criar card
+  // pelo MESMO caminho da API — com posicao contigua, validacao de coluna e o
+  // evento que alimenta o realtime. Escrever na tabela direto divergiria.
+  exports: [ColumnsService, CardsService],
 })
 export class KanbanModule {}

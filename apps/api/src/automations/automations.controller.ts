@@ -18,6 +18,12 @@ import {
 import { Role } from '../authz/role';
 import { Roles } from '../authz/roles.decorator';
 import { TenantContextService } from '../context/tenant-context.service';
+import { ActionPolicyService } from './action-policy.service';
+import { AutomationActionExecutor } from './automation-action.executor';
+import {
+  AutomationActionsService,
+  type AutomationActionStatus,
+} from './automation-actions.service';
 import { AutomationLookupService } from './automation-lookup.service';
 import {
   AutomationParseService,
@@ -27,12 +33,16 @@ import { AutomationRunsService } from './automation-runs.service';
 import { AutomationSchedulerService } from './automation-scheduler.service';
 import { AutomationsService } from './automations.service';
 import { AutomationKillSwitchService } from './kill-switch.service';
+import { RejectActionDto, SetActionPolicyDto } from './dto/action-policy.dto';
 import { ChangeStatusDto } from './dto/change-status.dto';
 import { CreateAutomationDto } from './dto/create-automation.dto';
 import { KillSwitchDto } from './dto/kill-switch.dto';
 import { ParseAutomationDto } from './dto/parse-automation.dto';
 import { UpdateAutomationDto } from './dto/update-automation.dto';
-import type { AutomationSpec } from './spec/automation-spec';
+import type {
+  AutomationActionType,
+  AutomationSpec,
+} from './spec/automation-spec';
 
 // Módulo de automações é operator+ (ver NAV_ITEMS do front). Matriz:
 // list/get/create/editar(nova versão) = Operador; ATIVAR/PAUSAR = Gestor (é o
@@ -48,10 +58,23 @@ export class AutomationsController {
     private readonly scheduler: AutomationSchedulerService,
     private readonly lookup: AutomationLookupService,
     private readonly killSwitch: AutomationKillSwitchService,
+    private readonly actions: AutomationActionsService,
+    private readonly actionPolicies: ActionPolicyService,
+    private readonly actionExecutor: AutomationActionExecutor,
   ) {}
 
   private get tenantId(): string {
     return this.tenantContext.getTenantId();
+  }
+
+  // Quem está decidindo. O papel vem do TOKEN (re-resolvido no refresh, F0-T4),
+  // nunca do corpo — a checagem fina de HITL é feita contra ele.
+  private get approver(): { userId: string; role: Role } {
+    const principal = this.tenantContext.getPrincipal();
+    if (!principal) {
+      throw new Error('Sem contexto de tenant na request corrente');
+    }
+    return { userId: principal.userId, role: principal.role };
   }
 
   // Traduz uma frase em spec de automacao (F3-T4). READ-ONLY: nao cria nem
@@ -93,6 +116,87 @@ export class AutomationsController {
   @Roles(Role.OPERATOR)
   listAllRuns(@Query('limit') limit?: string) {
     return this.runs.list(this.tenantId, undefined, Number(limit) || 50);
+  }
+
+  // --- Ações + HITL (F3-T6) ------------------------------------------------
+  // Declarados ANTES de `:id` (o Nest resolve por ordem de declaração).
+
+  /**
+   * Fila de aprovação e TRILHA DE AUDITORIA (a mesma lista): toda ação que a
+   * automação quis fazer, executada ou não, com quem decidiu e o que saiu.
+   */
+  @Get('actions')
+  @Roles(Role.OPERATOR)
+  listActions(
+    @Query('status') status?: string,
+    @Query('automationId') automationId?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.actions.list(
+      this.tenantId,
+      {
+        status: status as AutomationActionStatus | undefined,
+        automationId,
+      },
+      Number(limit) || 50,
+    );
+  }
+
+  @Get('actions/:id')
+  @Roles(Role.OPERATOR)
+  findAction(@Param('id', ParseUUIDPipe) id: string) {
+    return this.actions.findOne(this.tenantId, id);
+  }
+
+  /**
+   * 🔒 O clique que autoriza o efeito colateral. O `@Roles(OPERATOR)` é só o
+   * piso grosso: a checagem que vale é feita em runtime contra a política
+   * (papel mínimo por tipo de ação, com o piso de risco) — por isso um Operador
+   * pode aprovar um `notify` e receber 403 numa ação que exige Gestor.
+   */
+  @Post('actions/:id/approve')
+  @Roles(Role.OPERATOR)
+  @HttpCode(HttpStatus.OK)
+  approveAction(@Param('id', ParseUUIDPipe) id: string) {
+    return this.actionExecutor.approve(this.tenantId, id, this.approver);
+  }
+
+  @Post('actions/:id/reject')
+  @Roles(Role.OPERATOR)
+  @HttpCode(HttpStatus.OK)
+  rejectAction(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: RejectActionDto,
+  ) {
+    return this.actionExecutor.reject(
+      this.tenantId,
+      id,
+      this.approver,
+      dto.reason,
+    );
+  }
+
+  // Política efetiva de HITL por tipo de ação (inclusive o default de quem
+  // nunca configurou). Ler é Operador; MUDAR é Admin — conceder autonomia a
+  // uma ação é decisão de dono do workspace.
+  @Get('action-policies')
+  @Roles(Role.OPERATOR)
+  listActionPolicies() {
+    return this.actionPolicies.listEffective(this.tenantId);
+  }
+
+  @Put('action-policies/:actionType')
+  @Roles(Role.ADMIN)
+  setActionPolicy(
+    @Param('actionType') actionType: string,
+    @Body() dto: SetActionPolicyDto,
+  ) {
+    return this.actionPolicies.set(
+      this.tenantId,
+      actionType as AutomationActionType,
+      dto,
+      this.approver.userId,
+    );
   }
 
   @Get()

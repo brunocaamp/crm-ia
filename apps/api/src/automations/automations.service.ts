@@ -12,6 +12,10 @@ import { TenantContextService } from '../context/tenant-context.service';
 import { automationVersions, automations, projects } from '../db/schema';
 import { TenantDbService, type TenantTx } from '../db/tenant-db.service';
 import { MetricQueryError } from '../metrics/query/metric-plan';
+import {
+  SUPPORTED_ACTION_TYPES,
+  isSupportedAction,
+} from './runtime/action-policy';
 import { assertRunnable } from './runtime/metric-request';
 import type { CreateAutomationDto } from './dto/create-automation.dto';
 import type { UpdateAutomationDto } from './dto/update-automation.dto';
@@ -254,6 +258,18 @@ export class AutomationsService {
   // `level` fixados (F2-T7) — sem esta checagem a automação ficaria `active` e
   // falharia em TODA execução, e o gestor só descobriria pelo ledger de runs.
   private assertExecutable(spec: AutomationSpec): void {
+    // 🔒 Ação que o executor não realiza não pode ficar ativa: a automação
+    // rodaria, avaliaria certo e a ação morreria como `unsupported` na trilha.
+    // `webhook` está fora do escopo da F3-T6 (efeito fora da nossa fronteira,
+    // sem revisão humana desenhada para ele).
+    if (!isSupportedAction(spec.action.type)) {
+      throw new BadRequestException({
+        message: 'spec de automacao nao e executavel',
+        errors: [
+          `acao "${spec.action.type}" ainda nao e suportada pelo executor (disponiveis: ${SUPPORTED_ACTION_TYPES.join(', ')})`,
+        ],
+      });
+    }
     try {
       assertRunnable(spec);
     } catch (error) {

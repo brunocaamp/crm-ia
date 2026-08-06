@@ -1,4 +1,7 @@
 export {
+  automationActionPolicies,
+  automationActionStatusEnum,
+  automationActions,
   automationKillSwitch,
   automationRunStatusEnum,
   automationRuns,
@@ -7,6 +10,7 @@ export {
   automationVersions,
   automations,
 } from './automations';
+export { notifications } from './notifications';
 export { boardColumns, boards, cardPriorityEnum, cards } from './kanban';
 export { conversations } from './conversations';
 export {

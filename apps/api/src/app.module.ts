@@ -22,6 +22,7 @@ import { KanbanModule } from './kanban/kanban.module';
 import { LoggerModule } from './logger/logger.module';
 import { MemoryModule } from './memory/memory.module';
 import { MetricsModule } from './metrics/metrics.module';
+import { NotificationsModule } from './notifications/notifications.module';
 import { ProjectsModule } from './projects/projects.module';
 import { TenantsModule } from './tenants/tenants.module';
 
@@ -40,6 +41,7 @@ import { TenantsModule } from './tenants/tenants.module';
     DashboardsModule,
     KanbanModule,
     AutomationsModule,
+    NotificationsModule,
     MemoryModule,
     TenantsModule,
     HealthModule,
