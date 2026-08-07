@@ -107,6 +107,21 @@ function build(options: BuildOptions = {}) {
     Object.assign(found, patchValues);
     return Promise.resolve(found);
   };
+  // Os claims sao UPDATE condicional no banco: aqui o fake honra a MESMA
+  // condicao (status pendente + a guarda), senao o teste de concorrencia
+  // passaria por um motivo que a producao nao tem.
+  const claim = (
+    id: string,
+    guard: (row: AutomationActionRow) => boolean,
+    patchValues: Partial<AutomationActionRow>,
+  ) => {
+    const found = [...rows.values()].find((row) => row.id === id)!;
+    if (found.status !== 'pending' || !guard(found)) {
+      return Promise.resolve(null);
+    }
+    Object.assign(found, patchValues);
+    return Promise.resolve(found);
+  };
   const actions = {
     record,
     findOne: jest.fn((_t: string, id: string) =>
@@ -126,11 +141,22 @@ function build(options: BuildOptions = {}) {
     markUnsupported: jest.fn((_t: string, id: string, error: string) =>
       patch(id, { status: 'unsupported', error }),
     ),
-    markRejected: jest.fn((_t: string, id: string, by: string | null) =>
-      patch(id, { status: 'rejected', decidedBy: by }),
+    claimForApproval: jest.fn((_t: string, id: string, by: string) =>
+      claim(id, (row) => row.decidedBy == null, {
+        decidedBy: by,
+        decidedAt: new Date(),
+      }),
     ),
-    markApproved: jest.fn((_t: string, id: string, by: string) =>
-      patch(id, { decidedBy: by }),
+    claimRejection: jest.fn(
+      (_t: string, id: string, by: string, reason: string | null) =>
+        claim(id, (row) => row.decidedBy == null, {
+          status: 'rejected',
+          decidedBy: by,
+          error: reason,
+        }),
+    ),
+    claimExecution: jest.fn((_t: string, id: string) =>
+      claim(id, (row) => row.executedAt == null, { executedAt: new Date() }),
     ),
   } as unknown as AutomationActionsService;
 
@@ -259,6 +285,51 @@ describe('AutomationActionExecutor — degraus da escada', () => {
     expect(second.status).toBe('executed');
   });
 
+  it('🔴 acao autonoma interrompida entre registrar e executar e RETOMADA', async () => {
+    // A linha nasce `pending` e so depois executa. Se o processo cai nessa
+    // janela, o redelivery cairia no "ja registrada" e a acao ficaria presa
+    // para sempre: o clique manual devolve 409 porque o degrau congelado e
+    // `autonomous`, nao `approve`. Retomar e o unico caminho de recuperacao.
+    const t = build({ level: 'autonomous' });
+    await t.actions.record(TENANT, {
+      automationId: 'auto-1',
+      runId: 'run-1',
+      actionType: 'notify',
+      risk: 'low',
+      hitlLevel: 'autonomous',
+      minApproverRole: Role.OPERATOR,
+      status: 'pending',
+      payload: {},
+      actorUserId: OWNER,
+    });
+
+    const action = await t.executor.handleRequest(TENANT, 'run-1');
+
+    expect(t.notifyExecute).toHaveBeenCalledTimes(1);
+    expect(action.status).toBe('executed');
+    expect(action.actorUserId).toBe(OWNER);
+  });
+
+  it('🔒 a retomada NAO reabre uma acao ja resolvida', async () => {
+    const t = build({ level: 'autonomous' });
+    await t.executor.handleRequest(TENANT, 'run-1');
+
+    const again = await t.executor.handleRequest(TENANT, 'run-1');
+
+    expect(t.notifyExecute).toHaveBeenCalledTimes(1);
+    expect(again.status).toBe('executed');
+  });
+
+  it('🔒 pendencia de APROVACAO nunca e retomada pelo redelivery', async () => {
+    const t = build({ level: 'approve' });
+    await t.executor.handleRequest(TENANT, 'run-1');
+
+    const again = await t.executor.handleRequest(TENANT, 'run-1');
+
+    expect(t.notifyExecute).not.toHaveBeenCalled();
+    expect(again.status).toBe('pending');
+  });
+
   it('falha do handler vira `failed` com motivo, sem relancar', async () => {
     const t = build({
       level: 'autonomous',
@@ -344,6 +415,38 @@ describe('AutomationActionExecutor — aprovacao de 1 clique', () => {
       }),
     ).rejects.toBeInstanceOf(ConflictException);
     expect(t.notifyExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it('🔴 dois cliques simultaneos executam UMA vez', async () => {
+    // Ler "esta pendente" e gravar a decisao precisam ser o mesmo comando: com
+    // leitura antes e escrita depois, os dois aprovadores passam pela checagem
+    // e o efeito colateral (e-mail, card) acontece duas vezes. A UNIQUE por run
+    // so cobre o redelivery do evento, nao o clique.
+    const t = await pending();
+    const click = () =>
+      t.executor.approve(TENANT, 'action-1', {
+        userId: 'user-manager',
+        role: Role.MANAGER,
+      });
+
+    const outcomes = await Promise.allSettled([click(), click()]);
+
+    expect(t.notifyExecute).toHaveBeenCalledTimes(1);
+    expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
+    const rejected = outcomes.find((o) => o.status === 'rejected');
+    expect(rejected?.reason).toBeInstanceOf(ConflictException);
+  });
+
+  it('🔴 dois cliques simultaneos em lados opostos: uma decisao so vale', async () => {
+    const t = await pending();
+    const approver = { userId: 'user-manager', role: Role.MANAGER };
+
+    const outcomes = await Promise.allSettled([
+      t.executor.approve(TENANT, 'action-1', approver),
+      t.executor.reject(TENANT, 'action-1', approver, 'nao procede'),
+    ]);
+
+    expect(outcomes.filter((o) => o.status === 'fulfilled')).toHaveLength(1);
   });
 
   it('🔒 SUGESTAO nunca vira execucao, nem por um admin', async () => {

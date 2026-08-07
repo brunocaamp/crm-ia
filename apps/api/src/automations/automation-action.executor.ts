@@ -32,6 +32,7 @@ import {
 } from './runtime/action-policy';
 import {
   validateAutomationSpec,
+  type AutomationActionType,
   type AutomationSpec,
 } from './spec/automation-spec';
 import { describeAutomationOutcome } from './spec/describe-automation';
@@ -44,6 +45,17 @@ export const SUGGESTION_NOTIFICATION_KIND = 'automation.suggestion';
 // "[object Object]" na notificação.
 function text(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
+}
+
+// A coluna `action_type` é texto: o ledger guarda o que a spec pediu, inclusive
+// um tipo que o executor não conhece. `resolveActionPolicy` já trata tipo
+// desconhecido como risco ALTO (e portanto nunca autônomo), então a conversão é
+// segura — e fica num lugar só, com o porquê, em vez de espalhada em casts.
+function frozenPolicy(action: AutomationActionRow): ResolvedActionPolicy {
+  return resolveActionPolicy(action.actionType as AutomationActionType, {
+    level: action.hitlLevel,
+    minApproverRole: action.minApproverRole,
+  });
 }
 
 // 🔒 Erro nosso é seguro de expor; o resto vira mensagem genérica (mesmo
@@ -132,6 +144,26 @@ export class AutomationActionExecutor {
     });
     if (!created) {
       // Redelivery do mesmo pedido: a ação já foi processada. Não repete efeito.
+      //
+      // 🔴 Exceção — RETOMADA: uma ação autônoma que caiu entre registrar e
+      // executar ficaria presa em `pending` para sempre (o clique manual devolve
+      // 409, porque o degrau congelado é `autonomous`, não `approve`). Só nesse
+      // caso o redelivery retoma; o `claimExecution` dentro de `execute` é quem
+      // garante que a retomada não vira uma segunda entrega. Mesmo espírito do
+      // checkpoint do run (F3-T5): retomar, não recomeçar.
+      // O degrau lido do banco passa pelo MESMO clamp da escrita: uma linha
+      // adulterada para `autonomous` num tipo de risco alto é rebaixada e não
+      // é retomada (invariante 2 do card).
+      if (
+        supported &&
+        action.status === 'pending' &&
+        frozenPolicy(action).level === 'autonomous'
+      ) {
+        this.logger.warn(
+          `retomando acao autonoma interrompida (run ${runId}, acao ${action.id})`,
+        );
+        return this.execute(tenantId, action, spec, action.actorUserId);
+      }
       this.logger.log(`acao do run ${runId} ja registrada (${action.status})`);
       return action;
     }
@@ -182,9 +214,18 @@ export class AutomationActionExecutor {
       (await this.runs.findOne(tenantId, action.runId)).spec,
     );
     // Grava a decisão ANTES de executar: se a execução falhar, continua
-    // registrado quem autorizou.
-    await this.actions.markApproved(tenantId, actionId, approver.userId);
-    return this.execute(tenantId, action, spec, approver.userId);
+    // registrado quem autorizou. 🔒 E a gravação é um claim atômico — o
+    // `assertDecidable` acima valida papel e degrau, mas quem serializa dois
+    // cliques simultâneos é este UPDATE condicional.
+    const claimed = await this.actions.claimForApproval(
+      tenantId,
+      actionId,
+      approver.userId,
+    );
+    if (!claimed) {
+      throw new ConflictException('acao ja decidida por outro aprovador');
+    }
+    return this.execute(tenantId, claimed, spec, approver.userId);
   }
 
   async reject(
@@ -194,12 +235,16 @@ export class AutomationActionExecutor {
     reason?: string,
   ): Promise<AutomationActionRow> {
     const action = await this.assertDecidable(tenantId, actionId, approver);
-    return this.actions.markRejected(
+    const rejected = await this.actions.claimRejection(
       tenantId,
       action.id,
       approver.userId,
       reason ?? null,
     );
+    if (!rejected) {
+      throw new ConflictException('acao ja decidida por outro aprovador');
+    }
+    return rejected;
   }
 
   private async assertDecidable(
@@ -254,6 +299,16 @@ export class AutomationActionExecutor {
     spec: AutomationSpec,
     actorUserId: string | null,
   ): Promise<AutomationActionRow> {
+    // 🔒 Reserva antes de qualquer efeito: se outro caminho (redelivery em
+    // paralelo, retomada) já pegou esta ação, aqui não sai nada.
+    const claimed = await this.actions.claimExecution(tenantId, action.id);
+    if (!claimed) {
+      this.logger.log(
+        `acao ${action.id} ja reservada por outra execucao; nada a fazer`,
+      );
+      return this.actions.findOne(tenantId, action.id);
+    }
+
     const handler = this.handlers.get(action.actionType);
     if (!handler) {
       await this.actions.markFailed(

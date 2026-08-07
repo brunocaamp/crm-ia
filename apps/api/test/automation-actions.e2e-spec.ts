@@ -347,6 +347,29 @@ describe('Automation actions + HITL (e2e)', () => {
         .expect(409);
       expect(emails).toHaveLength(1);
     });
+
+    it('🔴 dois cliques SIMULTANEOS produzem um efeito colateral so', async () => {
+      // O 409 acima e sequencial: o status ja mudou quando o segundo chega.
+      // Aqui os dois pedidos correm juntos e passam pela mesma checagem — quem
+      // serializa e o UPDATE condicional no Postgres, nao a leitura.
+      const spec = cplSpec();
+      const id = await createActive(spec);
+      const action = await fire(id, spec);
+
+      const click = () =>
+        http()
+          .post(`/automations/actions/${action.id}/approve`)
+          .set('Authorization', auth(Role.MANAGER));
+      const [first, second] = await Promise.all([click(), click()]);
+
+      const codes = [first.status, second.status].sort();
+      expect(codes).toEqual([200, 409]);
+      expect(emails).toHaveLength(1);
+      const operatorInbox = await inbox(Role.OPERATOR);
+      expect(
+        operatorInbox.filter((n) => n.kind === 'automation.alert'),
+      ).toHaveLength(1);
+    });
   });
 
   describe('matriz de HITL (nivel × acao × papel)', () => {

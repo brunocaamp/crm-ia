@@ -1,4 +1,5 @@
 import {
+  BadRequestException,
   Body,
   ConflictException,
   Controller,
@@ -43,6 +44,32 @@ import type {
   AutomationActionType,
   AutomationSpec,
 } from './spec/automation-spec';
+
+const ACTION_STATUSES = [
+  'pending',
+  'suggested',
+  'executed',
+  'rejected',
+  'failed',
+  'unsupported',
+] as const satisfies readonly AutomationActionStatus[];
+
+// Filtro de query passa por allowlist: um valor fora do enum viraria erro do
+// Postgres (500) em vez de 400 — o cliente errou, não o servidor.
+function parseActionStatus(
+  status?: string,
+): AutomationActionStatus | undefined {
+  if (status === undefined) {
+    return undefined;
+  }
+  const found = ACTION_STATUSES.find((allowed) => allowed === status);
+  if (!found) {
+    throw new BadRequestException(
+      `status invalido: use um de ${ACTION_STATUSES.join(', ')}`,
+    );
+  }
+  return found;
+}
 
 // Módulo de automações é operator+ (ver NAV_ITEMS do front). Matriz:
 // list/get/create/editar(nova versão) = Operador; ATIVAR/PAUSAR = Gestor (é o
@@ -134,10 +161,7 @@ export class AutomationsController {
   ) {
     return this.actions.list(
       this.tenantId,
-      {
-        status: status as AutomationActionStatus | undefined,
-        automationId,
-      },
+      { status: parseActionStatus(status), automationId },
       Number(limit) || 50,
     );
   }

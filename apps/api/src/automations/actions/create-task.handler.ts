@@ -46,13 +46,24 @@ export class CreateTaskActionHandler implements ActionHandler {
       );
     }
 
+    // O contexto do worker precisa de um principal REAL: um id vazio viraria
+    // `created_by = ''` numa coluna uuid e estouraria como erro de banco,
+    // mascarado como "falha inesperada". Acontece quando o dono da automação
+    // foi removido do workspace (`created_by` é SET NULL) numa execução
+    // autônoma — falhar com motivo é melhor que criar card sem responsável.
+    if (!context.actorUserId) {
+      throw new ActionExecutionError(
+        'acao sem responsavel: quem criou a automacao nao esta mais neste workspace',
+      );
+    }
+
     const title =
       spec.action.title ?? `Automacao: ${context.automationName}`.slice(0, 200);
 
     return this.tenantContext.run(
       {
         tenantId: context.tenantId,
-        userId: context.actorUserId ?? '',
+        userId: context.actorUserId,
         role: Role.USER,
       },
       async () => {

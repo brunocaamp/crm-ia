@@ -59,6 +59,19 @@ describe('SmtpEmailSender', () => {
     expect(result.detail).toMatch(/falha no envio/);
   });
 
+  it('🔴 SMTP travado nao segura quem espera: devolve nao-entregue no teto', async () => {
+    // A aprovacao de 1 clique executa a acao dentro do request; sem teto, os
+    // defaults do nodemailer (socketTimeout de 10min) segurariam a conexao HTTP.
+    process.env.EMAIL_SEND_TIMEOUT_MS = '20';
+    const sendMail = jest.fn(() => new Promise(() => {})); // nunca resolve
+    const sender = new SmtpEmailSender((() => ({ sendMail })) as never);
+
+    const result = await sender.send({ to: 'a@b.c', subject: 's', text: 't' });
+
+    expect(result.delivered).toBe(false);
+    expect(result.detail).toMatch(/nao respondeu em 20ms/);
+  });
+
   it('reusa o transporte entre envios', async () => {
     const sendMail = jest.fn(() => Promise.resolve({}));
     const factory = jest.fn(() => ({ sendMail }));

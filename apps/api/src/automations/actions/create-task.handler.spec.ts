@@ -118,6 +118,18 @@ describe('CreateTaskActionHandler', () => {
     ).rejects.toThrow(/quadro do Kanban nao encontrado/);
   });
 
+  it('🔴 sem ator, falha com motivo (nunca escreve com principal vazio)', async () => {
+    // Acontece quando quem criou a automacao saiu do workspace
+    // (`created_by` e SET NULL) numa execucao autonoma: um id vazio viraria
+    // `created_by = ''` numa coluna uuid e estouraria como erro de banco.
+    const t = build();
+    await expect(
+      t.handler.execute(context({ type: 'create_task', boardId: BOARD }, null)),
+    ).rejects.toThrow(/sem responsavel/);
+    expect(t.create).not.toHaveBeenCalled();
+    expect(t.seen).toEqual([]);
+  });
+
   it('quadro sem colunas falha em vez de inventar uma', async () => {
     const t = build({ columns: [] });
     await expect(
