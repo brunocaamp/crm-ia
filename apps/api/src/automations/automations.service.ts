@@ -25,11 +25,8 @@ import {
   AUTOMATION_STATUS_CHANGED_TOPIC,
   AUTOMATION_UPDATED_TOPIC,
 } from './automation.events';
-import {
-  AutomationSpecError,
-  validateAutomationSpec,
-  type AutomationSpec,
-} from './spec/automation-spec';
+import type { AutomationSpec } from './spec/automation-spec';
+import { validateSpecOrBadRequest } from './spec/validate-http';
 
 type AutomationStatus = 'draft' | 'active' | 'paused';
 
@@ -239,18 +236,9 @@ export class AutomationsService {
   }
 
   // Traduz o erro do validador puro para 400 com a lista de mensagens claras.
+  // Compartilhado com o sandbox (F3-T7): as duas portas recusam igual.
   private validate(input: unknown): AutomationSpec {
-    try {
-      return validateAutomationSpec(input);
-    } catch (error) {
-      if (error instanceof AutomationSpecError) {
-        throw new BadRequestException({
-          message: 'spec de automacao invalida',
-          errors: error.errors,
-        });
-      }
-      throw error;
-    }
+    return validateSpecOrBadRequest(input);
   }
 
   // Ativar = a partir de agora isto vai RODAR sozinho, então a spec precisa ser

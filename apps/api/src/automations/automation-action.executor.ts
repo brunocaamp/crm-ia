@@ -27,6 +27,7 @@ import {
 import {
   isApprovable,
   isSupportedAction,
+  planAction,
   resolveActionPolicy,
   type ResolvedActionPolicy,
 } from './runtime/action-policy';
@@ -123,13 +124,9 @@ export class AutomationActionExecutor {
       automation?.createdBy ?? null,
     );
     const supported = isSupportedAction(spec.action.type);
-    const status = !supported
-      ? 'unsupported'
-      : policy.level === 'autonomous'
-        ? 'pending' // vira `executed` logo abaixo; nasce pendente para nunca haver linha "executando" sem registro
-        : policy.level === 'suggest'
-          ? 'suggested'
-          : 'pending';
+    // A escada mora em `runtime/action-policy.ts` — o mesmo lugar que o
+    // sandbox (F3-T7) consulta para dizer o que ACONTECERIA.
+    const { status } = planAction(policy);
 
     const { action, created } = await this.actions.record(tenantId, {
       automationId: run.automationId,

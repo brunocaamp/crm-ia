@@ -3,6 +3,8 @@ import {
   activateAutomationAction,
   createAutomationAction,
   parseAutomationAction,
+  previewAutomationAction,
+  previewAutomationSpecAction,
 } from '@/lib/automation-actions';
 import { verifySession } from '@/lib/dal';
 import { roleSatisfies, Role } from '@/lib/rbac';
@@ -21,7 +23,8 @@ export default async function AutomacoesPage() {
         <h1 className="font-heading text-2xl font-semibold text-foreground">Automacoes</h1>
         <p className="text-sm text-muted-foreground">
           Descreva o que voce quer monitorar em linguagem natural. Vou traduzir para uma automacao,
-          mostrar exatamente o que ela fara e criar so depois da sua confirmacao.
+          mostrar exatamente o que ela fara, simular sobre o seu historico e criar so depois da sua
+          confirmacao.
         </p>
       </header>
 
@@ -30,6 +33,8 @@ export default async function AutomacoesPage() {
         parseAction={parseAutomationAction}
         createAction={createAutomationAction}
         activateAction={activateAutomationAction}
+        previewSpecAction={previewAutomationSpecAction}
+        previewAutomationAction={previewAutomationAction}
       />
     </div>
   );

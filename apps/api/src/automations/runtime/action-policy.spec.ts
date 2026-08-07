@@ -3,6 +3,7 @@ import {
   canApprove,
   isApprovable,
   isSupportedAction,
+  planAction,
   resolveActionPolicy,
   validateActionPolicy,
 } from './action-policy';
@@ -152,5 +153,49 @@ describe('isSupportedAction', () => {
     expect(isSupportedAction('notify')).toBe(true);
     expect(isSupportedAction('create_task')).toBe(true);
     expect(isSupportedAction('webhook')).toBe(false);
+  });
+});
+
+// A escada compartilhada entre o executor (F3-T6, que grava `status`) e o
+// sandbox (F3-T7, que mostra `disposition`). Duas leituras da MESMA regra: o
+// preview so pode dizer "isto ficaria esperando aprovacao" com fidelidade
+// porque nao ha uma segunda copia da decisao.
+describe('planAction', () => {
+  it('autonomo NASCE pendente e PARA em executado', () => {
+    const plan = planAction(
+      resolveActionPolicy('notify', {
+        level: 'autonomous',
+        minApproverRole: 'operator',
+      }),
+    );
+    // Nasce `pending` de proposito: nunca existe execucao sem linha registrada.
+    expect(plan).toEqual({ status: 'pending', disposition: 'executed' });
+  });
+
+  it('approve para na fila (nasce e permanece pendente)', () => {
+    expect(planAction(resolveActionPolicy('notify', null))).toEqual({
+      status: 'pending',
+      disposition: 'pending',
+    });
+  });
+
+  it('suggest nunca vira execucao', () => {
+    const plan = planAction(
+      resolveActionPolicy('notify', {
+        level: 'suggest',
+        minApproverRole: 'operator',
+      }),
+    );
+    expect(plan).toEqual({ status: 'suggested', disposition: 'suggested' });
+  });
+
+  it('🔒 tipo nao suportado nunca executa, nem com autonomia pedida', () => {
+    const plan = planAction(
+      resolveActionPolicy('webhook', {
+        level: 'autonomous',
+        minApproverRole: 'admin',
+      }),
+    );
+    expect(plan).toEqual({ status: 'unsupported', disposition: 'unsupported' });
   });
 });

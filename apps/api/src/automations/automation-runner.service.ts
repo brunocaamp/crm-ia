@@ -12,20 +12,21 @@ import {
   type RunCheckpoint,
 } from './automation-runs.service';
 import { AutomationKillSwitchService } from './kill-switch.service';
-import { evaluateCondition } from './runtime/condition';
+import {
+  buildActionRequest,
+  evaluateAutomation,
+  skipReasonFor,
+} from './runtime/evaluate-automation';
 import {
   AutomationGuardrailError,
   RunBudget,
   automationLimits,
   withTimeout,
 } from './runtime/guardrails';
-import { buildMetricRequest } from './runtime/metric-request';
 import {
   AutomationSpecError,
   validateAutomationSpec,
-  type AutomationSpec,
 } from './spec/automation-spec';
-import { describeAutomationOutcome } from './spec/describe-automation';
 
 export type RunOutcome =
   | { status: 'succeeded'; conditionMet: boolean; observedValue: number | null }
@@ -144,7 +145,14 @@ export class AutomationRunnerService {
     // --- Estágio 1: avaliar (pulado se já avaliado numa tentativa anterior)
     let checkpoint = previous;
     if (!checkpoint) {
-      checkpoint = await this.evaluate(tenantId, spec, run);
+      // Ancorado no horário AGENDADO, não em `now`: um run redelivrado horas
+      // depois precisa avaliar a janela do disparo dele, não a de hoje.
+      checkpoint = await evaluateAutomation(
+        { metrics: this.metrics, scopes: this.scopes },
+        tenantId,
+        spec,
+        run.scheduledAt,
+      );
       await this.runs.saveCheckpoint(tenantId, run.id, checkpoint);
     } else {
       this.logger.log(
@@ -152,11 +160,9 @@ export class AutomationRunnerService {
       );
     }
 
-    if (checkpoint.conditionMet !== true) {
-      const reason =
-        checkpoint.stage === 'evaluated' && checkpoint.observedValue === null
-          ? 'sem dado na janela avaliada (ausencia nao e zero)'
-          : 'condicao nao satisfeita';
+    const skipReason = skipReasonFor(checkpoint);
+    if (skipReason !== null) {
+      const reason = skipReason;
       await this.runs.markSkipped(tenantId, run.id, reason, {
         conditionMet: false,
         observedValue: checkpoint.observedValue,
@@ -168,15 +174,13 @@ export class AutomationRunnerService {
     // --- Estágio 2: agir (pulado se a tentativa anterior já despachou)
     if (checkpoint.stage !== 'acted') {
       const outcome = await this.sink.dispatch(
-        {
+        buildActionRequest({
           tenantId,
           automationId: run.automationId,
           runId: run.id,
           spec,
-          observedValue: checkpoint.observedValue,
-          window: checkpoint.window,
-          summary: describeAutomationOutcome(spec, checkpoint.observedValue),
-        },
+          checkpoint,
+        }),
         budget,
       );
       budget.charge(outcome.costUsd);
@@ -195,39 +199,6 @@ export class AutomationRunnerService {
       status: 'succeeded',
       conditionMet: true,
       observedValue: checkpoint.observedValue,
-    };
-  }
-
-  private async evaluate(
-    tenantId: string,
-    spec: AutomationSpec,
-    run: AutomationRunRow,
-  ): Promise<RunCheckpoint> {
-    // Ancorado no horário AGENDADO, não em `now`: um run redelivrado horas
-    // depois precisa avaliar a janela do disparo dele, não a de hoje.
-    const request = buildMetricRequest(spec, run.scheduledAt);
-    const options = spec.scope.projectId
-      ? { scope: await this.scopes.resolve(tenantId, spec.scope.projectId) }
-      : {};
-
-    const result = await this.metrics.value(tenantId, request, options);
-    const outcome = evaluateCondition(
-      spec.condition.operator,
-      result.value,
-      spec.condition.threshold,
-    );
-
-    return {
-      stage: 'evaluated',
-      observedValue: result.value,
-      conditionMet: outcome.met,
-      window: { from: result.from, to: result.to },
-      components: result.components,
-      sources: result.sources,
-      // Os avisos da camada semântica viajam junto (moeda somada sem conversão,
-      // métrica não aditiva, projeto sem vínculo): são a camada de honestidade
-      // do número e precisam chegar em quem for notificado.
-      warnings: [...result.warnings],
     };
   }
 }

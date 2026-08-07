@@ -30,6 +30,10 @@ import {
   AutomationParseService,
   type AutomationParseResult,
 } from './automation-parse.service';
+import {
+  AutomationPreviewService,
+  type AutomationPreview,
+} from './automation-preview.service';
 import { AutomationRunsService } from './automation-runs.service';
 import { AutomationSchedulerService } from './automation-scheduler.service';
 import { AutomationsService } from './automations.service';
@@ -39,6 +43,10 @@ import { ChangeStatusDto } from './dto/change-status.dto';
 import { CreateAutomationDto } from './dto/create-automation.dto';
 import { KillSwitchDto } from './dto/kill-switch.dto';
 import { ParseAutomationDto } from './dto/parse-automation.dto';
+import {
+  PreviewAutomationDto,
+  PreviewSavedAutomationDto,
+} from './dto/preview-automation.dto';
 import { UpdateAutomationDto } from './dto/update-automation.dto';
 import type {
   AutomationActionType,
@@ -88,6 +96,7 @@ export class AutomationsController {
     private readonly actions: AutomationActionsService,
     private readonly actionPolicies: ActionPolicyService,
     private readonly actionExecutor: AutomationActionExecutor,
+    private readonly previews: AutomationPreviewService,
   ) {}
 
   private get tenantId(): string {
@@ -113,6 +122,25 @@ export class AutomationsController {
   @HttpCode(HttpStatus.OK)
   parse(@Body() dto: ParseAutomationDto): Promise<AutomationParseResult> {
     return this.parser.parse(this.tenantId, dto.utterance);
+  }
+
+  /**
+   * 🔒 Sandbox (F3-T7): o que esta spec TERIA feito na janela histórica.
+   *
+   * READ-ONLY de verdade — não cria, não ativa, não grava nem o próprio
+   * histórico, e o sink do dry-run não tem como produzir efeito colateral
+   * (`PreviewActionSink`). É o passo entre traduzir e confirmar, para uma spec
+   * que ainda não existe no banco. POST porque o corpo é a spec (mesmo
+   * precedente de `/metrics/*`); o tenant vem do contexto, nunca do corpo.
+   */
+  @Post('preview')
+  @Roles(Role.OPERATOR)
+  @HttpCode(HttpStatus.OK)
+  preview(@Body() dto: PreviewAutomationDto): Promise<AutomationPreview> {
+    return this.previews.preview(this.tenantId, {
+      spec: dto.spec,
+      days: dto.days,
+    });
   }
 
   // --- Kill switch (F3-T5) -------------------------------------------------
@@ -293,6 +321,32 @@ export class AutomationsController {
   ) {
     await this.automations.findOne(id); // 404 se não é do tenant
     return this.runs.list(this.tenantId, id, Number(limit) || 50);
+  }
+
+  /**
+   * 🔒 Sandbox de uma automação SALVA — o caso literal do card: ver o que ela
+   * teria feito antes de ativá-la. Mesmo Operador do preview de spec: olhar não
+   * é autorizar, e quem compõe precisa poder conferir antes de pedir ativação
+   * a um gestor. Rascunho e pausada também podem ser pré-visualizados (é
+   * justamente quando isso serve).
+   */
+  @Post(':id/preview')
+  @Roles(Role.OPERATOR)
+  @HttpCode(HttpStatus.OK)
+  async previewSaved(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: PreviewSavedAutomationDto,
+  ): Promise<AutomationPreview> {
+    const tenantId = this.tenantId;
+    const automation = await this.lookup.find(tenantId, id);
+    if (!automation) {
+      throw new NotFoundException('Automacao nao encontrada');
+    }
+    return this.previews.preview(tenantId, {
+      spec: automation.spec,
+      days: dto.days,
+      automationId: automation.id,
+    });
   }
 
   /**

@@ -169,3 +169,36 @@ export function isApprovable(policy: ResolvedActionPolicy): boolean {
 export function isSupportedAction(actionType: string): boolean {
   return (SUPPORTED_ACTION_TYPES as readonly string[]).includes(actionType);
 }
+
+// Como uma ação NASCE no ledger e onde ela PARA. São coisas diferentes: uma
+// ação autônoma nasce `pending` (nunca existe execução sem linha registrada) e
+// só então vira `executed`.
+export type PlannedActionStatus = 'unsupported' | 'suggested' | 'pending';
+export type ActionDisposition = PlannedActionStatus | 'executed';
+
+export interface PlannedAction {
+  /** Status com que a linha de `automation_actions` é criada (F3-T6). */
+  status: PlannedActionStatus;
+  /** Desfecho: onde a ação para se nada mais acontecer. */
+  disposition: ActionDisposition;
+}
+
+/**
+ * O que aconteceria com uma ação sob esta política.
+ *
+ * 🔴 Fonte ÚNICA da escada para o executor (F3-T6) e para o sandbox (F3-T7):
+ * o preview precisa dizer "isto ficaria esperando aprovação" com a mesma regra
+ * que decide de verdade — e no mesmo vocabulário do ledger, não num paralelo.
+ */
+export function planAction(policy: ResolvedActionPolicy): PlannedAction {
+  if (!isSupportedAction(policy.actionType)) {
+    return { status: 'unsupported', disposition: 'unsupported' };
+  }
+  if (policy.level === 'autonomous') {
+    return { status: 'pending', disposition: 'executed' };
+  }
+  if (policy.level === 'suggest') {
+    return { status: 'suggested', disposition: 'suggested' };
+  }
+  return { status: 'pending', disposition: 'pending' };
+}

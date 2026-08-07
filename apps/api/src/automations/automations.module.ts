@@ -20,6 +20,7 @@ import { AutomationLifecycleConsumer } from './automation-lifecycle.consumer';
 import { AutomationRecipientsService } from './automation-recipients.service';
 import { AutomationLookupService } from './automation-lookup.service';
 import { AutomationParseService } from './automation-parse.service';
+import { AutomationPreviewService } from './automation-preview.service';
 import { AutomationRunConsumer } from './automation-run.consumer';
 import { AutomationRunnerService } from './automation-runner.service';
 import { AutomationRunsService } from './automation-runs.service';
@@ -73,6 +74,12 @@ import { AutomationKillSwitchService } from './kill-switch.service';
     CreateTaskActionHandler,
     AutomationActionExecutor,
     AutomationActionConsumer,
+    // Sandbox/preview (F3-T7). 🔒 O `PreviewActionSink` NÃO entra na lista de
+    // providers de propósito: ele é instanciado por preview dentro do serviço,
+    // e o token AUTOMATION_ACTION_SINK continua respondendo com o sink real —
+    // assim nem um run recebe o recorder (que o silenciaria) nem um preview
+    // recebe o sink de verdade.
+    AutomationPreviewService,
   ],
 })
 export class AutomationsModule {}

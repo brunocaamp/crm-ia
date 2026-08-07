@@ -11,6 +11,12 @@ import {
   type CreatedAutomation,
   type ParseAction,
 } from '@/lib/automation-types';
+import type {
+  PreviewAutomationAction,
+  PreviewSpecAction,
+  PreviewState,
+} from '@/lib/automation-preview-types';
+import { AutomationPreviewPanel } from '@/components/automacoes/automation-preview';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -25,6 +31,8 @@ interface AutomationComposerProps {
   parseAction: ParseAction;
   createAction: CreateAction;
   activateAction: ActivateAction;
+  previewSpecAction: PreviewSpecAction;
+  previewAutomationAction: PreviewAutomationAction;
 }
 
 /**
@@ -40,20 +48,39 @@ export function AutomationComposer({
   parseAction,
   createAction,
   activateAction,
+  previewSpecAction,
+  previewAutomationAction,
 }: AutomationComposerProps) {
   const [utterance, setUtterance] = React.useState('');
   const [parseState, setParseState] = React.useState<AutomationParseState | null>(null);
   const [name, setName] = React.useState('');
   const [created, setCreated] = React.useState<CreatedAutomation | null>(null);
   const [actionError, setActionError] = React.useState<string | null>(null);
-  const [pending, setPending] = React.useState<'parse' | 'create' | 'activate' | null>(null);
+  const [preview, setPreview] = React.useState<PreviewState | null>(null);
+  const [pending, setPending] = React.useState<
+    'parse' | 'create' | 'activate' | 'preview' | null
+  >(null);
 
   const canParse = utterance.trim().length >= 3 && pending === null;
+
+  // 🔒 Simular NAO cria e NAO ativa: e leitura pura, e por isso pode acontecer
+  // tanto antes de confirmar (spec ainda nao salva) quanto depois, sobre o
+  // rascunho. Os dois caminhos caem no mesmo painel.
+  async function runPreview(work: () => Promise<PreviewState>) {
+    setPending('preview');
+    setPreview(null);
+    try {
+      setPreview(await work());
+    } finally {
+      setPending(null);
+    }
+  }
 
   async function handleParse() {
     setPending('parse');
     setActionError(null);
     setCreated(null);
+    setPreview(null);
     try {
       const result = await parseAction(utterance.trim());
       setParseState(result);
@@ -99,6 +126,7 @@ export function AutomationComposer({
     setParseState(null);
     setCreated(null);
     setActionError(null);
+    setPreview(null);
     setName('');
     setUtterance('');
   }
@@ -183,6 +211,8 @@ export function AutomationComposer({
           onNameChange={setName}
           onConfirm={() => handleCreate(parseState)}
           creating={pending === 'create'}
+          onPreview={() => runPreview(() => previewSpecAction(parseState.spec))}
+          previewing={pending === 'preview'}
           error={actionError}
         />
       ) : null}
@@ -193,9 +223,19 @@ export function AutomationComposer({
           canActivate={canActivate}
           onActivate={() => handleActivate(created.id)}
           activating={pending === 'activate'}
+          onPreview={() =>
+            runPreview(() => previewAutomationAction(created.id))
+          }
+          previewing={pending === 'preview'}
           error={actionError}
         />
       ) : null}
+
+      <AutomationPreviewPanel
+        state={preview}
+        loading={pending === 'preview'}
+        headingId="automation-preview-heading"
+      />
     </div>
   );
 }
@@ -207,6 +247,8 @@ function ConfirmationCard({
   onNameChange,
   onConfirm,
   creating,
+  onPreview,
+  previewing,
   error,
 }: {
   summary: string;
@@ -215,6 +257,8 @@ function ConfirmationCard({
   onNameChange: (value: string) => void;
   onConfirm: () => void;
   creating: boolean;
+  onPreview: () => void;
+  previewing: boolean;
   error: string | null;
 }) {
   const headingId = 'automation-confirm-heading';
@@ -258,9 +302,17 @@ function ConfirmationCard({
             </Alert>
           ) : null}
 
-          <div className="flex items-center gap-3">
-            <Button onClick={onConfirm} disabled={creating}>
+          <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={onConfirm} disabled={creating || previewing}>
               {creating ? 'Criando...' : 'Confirmar e criar rascunho'}
+            </Button>
+            {/* Simular e leitura: nao cria nem ativa nada. */}
+            <Button
+              variant="outline"
+              onClick={onPreview}
+              disabled={creating || previewing}
+            >
+              {previewing ? 'Simulando...' : 'Ver o que teria acontecido'}
             </Button>
             <span className="text-xs text-muted-foreground">
               Cria como rascunho — nada roda ate voce ativar.
@@ -277,12 +329,16 @@ function CreatedCard({
   canActivate,
   onActivate,
   activating,
+  onPreview,
+  previewing,
   error,
 }: {
   automation: CreatedAutomation;
   canActivate: boolean;
   onActivate: () => void;
   activating: boolean;
+  onPreview: () => void;
+  previewing: boolean;
   error: string | null;
 }) {
   const isActive = automation.status === 'active';
@@ -298,11 +354,29 @@ function CreatedCard({
             : `"${automation.name}" foi criada como rascunho.`}
         </p>
 
-        {!isActive && canActivate ? (
-          <Button size="sm" onClick={onActivate} disabled={activating}>
-            {activating ? 'Ativando...' : 'Ativar agora'}
+        {/* 🔴 O passo que o card F3-T7 existe para dar: conferir o que ela
+            teria feito ANTES de ativar. Fica ao lado do botao de ativar,
+            disponivel inclusive para quem nao pode ativar — olhar nao e
+            autorizar, e quem compoe precisa poder conferir antes de pedir. */}
+        <div className="flex flex-wrap items-center gap-3">
+          {!isActive && canActivate ? (
+            <Button
+              size="sm"
+              onClick={onActivate}
+              disabled={activating || previewing}
+            >
+              {activating ? 'Ativando...' : 'Ativar agora'}
+            </Button>
+          ) : null}
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={onPreview}
+            disabled={activating || previewing}
+          >
+            {previewing ? 'Simulando...' : 'Ver o que teria acontecido'}
           </Button>
-        ) : null}
+        </div>
 
         {!isActive && !canActivate ? (
           <p className="text-muted-foreground">
